@@ -16,14 +16,12 @@ namespace ROPTLIB{
     }
 
     // gather v(ids) using 0-based linear indices. This replaces the old
-    // std::vector<realdp> gather(), because tCG/Run need a ROPTLIB Vector.
+    // std::vector<realdp> gather().
     static Vector GatherVector(const Vector &v, const std::vector<integer> &ids)
     {
         Vector out(static_cast<integer>(ids.size()));
-        out.SetToZeros();
-
         const realdp *vptr = v.ObtainReadData();
-        realdp *outptr = out.ObtainWritePartialData();
+        realdp *outptr = out.ObtainWriteEntireData();
 
         for (integer k = 0; k < static_cast<integer>(ids.size()); ++k)
             outptr[k] = vptr[ids[k]];
@@ -41,9 +39,9 @@ namespace ROPTLIB{
         return (x * Symmetric(lambda)) * static_cast<realdp>(-1.0);
     }
 
-    static Vector Aop(const Vector &eta, const Variable &x)
+    static Vector Aop(const Vector &eta, const Variable &x, const Vector &xT)
     {
-        return (eta.GetTranspose() * x + x.GetTranspose() * eta) * static_cast<realdp>(-0.5);
+        return (eta.GetTranspose() * x + xT * eta) * static_cast<realdp>(-0.5);
     }
 
     static Vector MakeScalarWeight(realdp value)
@@ -53,19 +51,17 @@ namespace ROPTLIB{
         return weight;
     }
 
-    static Vector ProxAt(const Vector &B, realdp t, const Problem *prob)
+    static Vector ProxAt(const Vector &B, const Vector &weight, const Problem *prob)
     {
         Vector result(B);
-        Vector weight = MakeScalarWeight(static_cast<realdp>(1.0) / t);
         prob->ProxW(B, weight, &result);
         return result;
     }
 
-    static Vector JacobianAt(const Vector &B, const Vector &eta, realdp t,
+    static Vector JacobianAt(const Vector &B, const Vector &eta, const Vector &weight,
         const Problem *prob)
     {
         Vector result(eta);
-        Vector weight = MakeScalarWeight(static_cast<realdp>(1.0) / t);
         prob->CalJW(B, eta, weight, &result);
         return result;
     }
@@ -175,9 +171,12 @@ namespace ROPTLIB{
         totalSSN = totalTCG = lengthSeries = 0;
         realdp err = std::numeric_limits<realdp>::infinity();
 
-        f1 = Prob->f(x1) + Prob->g(x1);
+        /* Cache g at the current iterate; each trial refreshes g2. */
+        const realdp smooth1 = Prob->f(x1);
+        realdp g1 = Prob->g(x1), g2 = g1;
+        f1 = smooth1 + g1;
         nf++;
-        f2=f1;
+        f2 = f1;
 
         Vector egf(x1.Getrow(), x1.Getcol());
         Prob->EucGrad(x1, &egf);
@@ -222,6 +221,16 @@ namespace ROPTLIB{
             funSeries[0] = f1; timeSeries[0] = 0; dirSeries[0] = 0;
             lengthSeries = 1;
         }
+        auto evaluateTrial = [&]() {
+            const realdp smooth2 = Prob->f(x2);
+            g2 = Prob->g(x2);
+            f2 = smooth2 + g2;
+            nf++;
+        };
+        std::vector<integer> id1, id2;
+        id1.reserve(x1.Getlength());
+        id2.reserve(x1.Getlength());
+
         while ((err > Tolerance || iter < Min_Iteration) && iter < Max_Iteration &&
             static_cast<realdp>(getTickCount() - starttime) / CLK_PS <= TimeBound)
         {
@@ -246,11 +255,8 @@ namespace ROPTLIB{
             const realdp *xData = x1.ObtainReadData();
             const realdp *xvData = xPlusV.ObtainReadData();
 
-            std::vector<integer> id1; // use std::vector index set for tCG
-            std::vector<integer> id2; // use std::vector index set for tCG
-
-            id1.reserve(x1.Getlength());
-            id2.reserve(x1.Getlength());
+            id1.clear();
+            id2.clear();
 
             for (integer k = 0; k < x1.Getlength(); ++k)
             {
@@ -266,35 +272,18 @@ namespace ROPTLIB{
             max_innit = static_cast<integer>(std::lround(1.2 * num1));
             if (Max_Inner_Iter > 0) max_innit = std::min(max_innit, Max_Inner_Iter);
 
-            Vector v_bar = GatherVector(v, id1); // MATLAB v_bar = v(id1)
-            Vector v_hat = GatherVector(v, id2); // MATLAB v_hat = v(id2)
-
             const Vector tmp11 = x1.GetTranspose() * Blambda;
 
-            // Initialize u = v + w for final search direction
+            // Solve the constrained quadratic subproblem; only active entries change.
             integer tcg_iter = 0;
-            Vector u(n, r);
-            u.SetToZeros();
-
-            // tCG - solve the constrained quadratic subproblem for w
-            Vector w = tCG(
-                x1, egf, v, nv, id1, id2,
-                Blambda, tmp11, t, &tcg_iter, &status);
-
-            // Assemble u = v + w (MATLAB: u(id2) = v_hat; u(id1) = v_bar + w)
-            // Since w is only defined on id1 subspace, u = v_bar + w at id1, v_hat at id2
-
-            // First compute v_bar + w on id1 subspace
+            Vector w = tCG(x1, egf, v, nv, id1, id2, Blambda, tmp11, t, g1,
+                &tcg_iter, &status);
             totalTCG += tcg_iter;
-            Vector v_bar_plus_w = v_bar + w;  // Element-wise addition on id1 subspace
-
-            // u(id2) = v_hat, using 0-based linear indices.
-            for (integer i = 0; i < num2; ++i)
-                u[id2[i]] = v_hat[i];
-
-            // u(id1) = v_bar + w, using 0-based linear indices.
+            Vector u(v);
+            realdp *uptr = u.ObtainWritePartialData();
+            const realdp *wptr = w.ObtainReadData();
             for (integer i = 0; i < num1; ++i)
-                u[id1[i]] = v_bar_plus_w[i];
+                uptr[id1[i]] += wptr[i];
 
             nu = u.Fnorm(); // MATLAB nu = norm(u, 'fro')
 
@@ -322,8 +311,7 @@ namespace ROPTLIB{
                 {
                     Mani->Retraction(x1, u, &x2);
                     nR++;
-                    f2 = Prob->f(x2) + Prob->g(x2);
-                    nf++;
+                    evaluateTrial();
 
                     xold = x1;
                     fold = f1;
@@ -337,8 +325,7 @@ namespace ROPTLIB{
 
                     Mani->Retraction(x1, u, &x2);
                     nR++;
-                    f2 = Prob->f(x2) + Prob->g(x2);
-                    nf++;
+                    evaluateTrial();
 
                     if (f2 > fold - rho1 * nvold * nvold)
                     {
@@ -346,8 +333,7 @@ namespace ROPTLIB{
                         Vector au = uold*alpha;
                         Mani->Retraction(xold, au, &x2);
                         nR++;
-                        f2 = Prob->f(x2) + Prob->g(x2);
-                        nf++;
+                        evaluateTrial();
 
                         btiter = 0;
                         while (f2 > fold - rho1 * alpha * nuold * nuold && btiter < 3)
@@ -356,8 +342,7 @@ namespace ROPTLIB{
                             au = uold* alpha;
                             Mani->Retraction(xold, au, &x2);
                             nR++;
-                            f2 = Prob->f(x2) + Prob->g(x2);
-                            nf++;
+                            evaluateTrial();
                             btiter++;
                         }
                     }
@@ -371,8 +356,7 @@ namespace ROPTLIB{
                 Vector au = u*alpha;
                 Mani->Retraction(x1, au, &x2);
                 nR++;
-                f2 = Prob->f(x2) + Prob->g(x2);
-                nf++;
+                evaluateTrial();
 
                 btiter = 0;
                 const realdp normDsquared = nu * nu;
@@ -383,8 +367,7 @@ namespace ROPTLIB{
                     au = u* alpha;
                     Mani->Retraction(x1, au, &x2);
                     nR++;
-                    f2 = Prob->f(x2) + Prob->g(x2);
-                    nf++;
+                    evaluateTrial();
                     btiter++;
                 }
             }
@@ -430,6 +413,7 @@ namespace ROPTLIB{
             StopPtr(x2, funSeries, lengthSeries, ndir1, ndir0, Prob, this);
             x1 = x2;
             f1 = f2;
+            g1 = g2;
             egf = gf2;
             if (userstop) break;
 
@@ -495,20 +479,24 @@ namespace ROPTLIB{
         const integer max_newton = 1000;
         const integer max_cg = 30;
 
+        const Vector weight = MakeScalarWeight(static_cast<realdp>(1.0) / t);
+        const Vector xT = x.GetTranspose();
         Vector z(*Dinitial);
         auto makeB = [&](const Vector &multiplier) -> Vector {
             return x - t * (egf - AstarOp(multiplier, x));
         };
-        auto residual = [&](const Vector &multiplier, const Vector &B) -> Vector {
-            Vector prox = ProxAt(B, t, Prob);
-            return Aop(prox - x, x);
+        /* Keep the proximal direction belonging to each candidate multiplier. */
+        auto residual = [&](const Vector &B, Vector &direction) -> Vector {
+            direction = ProxAt(B, weight, Prob) - x;
+            return Aop(direction, x, xT);
         };
         auto jacobian = [&](const Vector &B, const Vector &direction) -> Vector {
-            return t * Aop(JacobianAt(B, AstarOp(direction, x), t, Prob), x);
+            return t * Aop(JacobianAt(B, AstarOp(direction, x), weight, Prob), x, xT);
         };
 
         Vector B = makeB(z);
-        Vector F = residual(z, B);
+        Vector acceptedDirection;
+        Vector F = residual(B, acceptedDirection);
         realdp normF = F.Fnorm();
         const integer q = 5; // nonmonotone window used in driver_rpncg.m
         std::vector<realdp> recent(static_cast<size_t>(q), 0);
@@ -566,7 +554,8 @@ namespace ROPTLIB{
 
             Vector ztrial = z + d;
             Vector Btrial = makeB(ztrial);
-            Vector Ftrial = residual(ztrial, Btrial);
+            Vector trialDirection;
+            Vector Ftrial = residual(Btrial, trialDirection);
             const realdp normTrial = Ftrial.Fnorm();
 
             if (normTrial < nu * *std::max_element(recent.begin(), recent.end()))
@@ -574,6 +563,7 @@ namespace ROPTLIB{
                 z = ztrial;
                 B = Btrial;
                 F = Ftrial;
+                acceptedDirection = trialDirection;
                 normF = normTrial;
                 recent[static_cast<size_t>(iterations % q)] = normF;
             }
@@ -585,15 +575,17 @@ namespace ROPTLIB{
                 {
                     Vector v = z - (Ftrial.DotProduct(z - ztrial) / (normTrial * normTrial)) * Ftrial;
                     Vector Bv = makeB(v);
-                    Vector Fv = residual(v, Bv);
+                    Vector safeguardDirection;
+                    Vector Fv = residual(Bv, safeguardDirection);
                     if (Fv.Fnorm() <= normF)
                     {
                         z = v; B = Bv; F = Fv; normF = F.Fnorm();
+                        acceptedDirection = safeguardDirection;
                     }
                     else
                     {
                         z = z - beta * F;
-                        B = makeB(z); F = residual(z, B); normF = F.Fnorm();
+                        B = makeB(z); F = residual(B, acceptedDirection); normF = F.Fnorm();
                     }
                 }
                 if (rho >= eta2)
@@ -608,7 +600,7 @@ namespace ROPTLIB{
 
         *Dinitial = z;
         *inneriter = iterations;
-        return ProxAt(B, t, Prob) - x;
+        return acceptedDirection;
     }
 
     // tCG - Truncated Conjugate Gradient for solving the RPN-CG subproblem
@@ -624,6 +616,7 @@ namespace ROPTLIB{
         const Vector &Blambda,
         const Vector &tmp11,
         realdp t,
+        realdp gx,
         integer *inner_it,
         RPNCGTCGStatus *status
     )
@@ -654,7 +647,8 @@ namespace ROPTLIB{
         Vector z = ApplyBB(v, x, Prob, Blambda, tmp11);
 
         // tau_nv_hat_2 = tau * sum(v_hat.^2)
-        realdp tau_nv_hat_2 = tau * v_hat.Fnorm() * v_hat.Fnorm(); // v_hat is already gathered
+        const realdp nv_hat = v_hat.Fnorm();
+        realdp tau_nv_hat_2 = tau * nv_hat * nv_hat; // v_hat is already gathered
 
         // v_Bv = v(:)' * z(:)
         realdp v_Bv = v.DotProduct(z);
@@ -670,7 +664,7 @@ namespace ROPTLIB{
         Variable xPlusV(x);
         xPlusV = x + v;
         realdp tol2 = trace_egfv + 0.5 * tol1
-        + Prob->g(xPlusV) - Prob->g(x);
+        + Prob->g(xPlusV) - gx;
 
         // Early stopping check 1: G_x(v) > G_x(0)
         if (tol2 > 0)
@@ -695,7 +689,8 @@ namespace ROPTLIB{
         Vector Bbar = BuildBbar(x, id1);
 
         // D = Bbar' * Bbar
-        Vector D = Bbar.GetTranspose() * Bbar;
+        const Vector BbarT = Bbar.GetTranspose();
+        Vector D = BbarT * Bbar;
 
         // Dinv = pinv(D)
         D.SVDDecom();
@@ -709,7 +704,7 @@ namespace ROPTLIB{
         // Projection function P_x(eta) = eta - Bbar * (Dinv * (Bbar' * eta))
         // projects eta onto the null space of Bbar
         auto Px = [&](const Vector &eta) -> Vector {
-            Vector Bt_eta = Bbar.GetTranspose() * eta;
+            Vector Bt_eta = BbarT * eta;
             Vector Dinv_Bt_eta = Dinv * Bt_eta;
             Vector B_Dinv_Bt_eta = Bbar * Dinv_Bt_eta;
             return eta - B_Dinv_Bt_eta;
@@ -725,11 +720,15 @@ namespace ROPTLIB{
 
         Vector r_cg = Px(l_x);  // initial residual
         Vector o = r_cg * (-1.0);  // search direction
-        realdp delta = r_cg.Fnorm() * r_cg.Fnorm();  // ||r||^2
+        const realdp norm_r0 = r_cg.Fnorm();
+        realdp delta = norm_r0 * norm_r0;
         realdp r_r = delta;
-        realdp norm_r0 = r_cg.Fnorm();  // initial norm
+        const realdp forcing = std::pow(norm_r0, theta);
+        const realdp threshold = std::min(forcing, kappa);
 
         Vector tt = z;
+        Vector VV(n, r), p(id1_size), d_vec(v);
+        VV.SetToZeros();
 
         // CG iterations - main loop of truncated CG algorithm
         for (integer j = 0; j < max_innit; j++)
@@ -737,8 +736,6 @@ namespace ROPTLIB{
             *inner_it = j + 1;
 
             // Build VV: zero matrix with ||    VV(id1) = o    ||- trial direction
-            Vector VV(n, r);
-            VV.SetToZeros();
             realdp *VVptr = VV.ObtainWritePartialData();
             const realdp *optr = o.ObtainReadData();
             for (integer i = 0; i < id1_size; i++)
@@ -750,10 +747,8 @@ namespace ROPTLIB{
             Vector ppp = ApplyBB(VV, x, Prob, Blambda, tmp11);
 
             // p = ppp(id1) - restrict to id1 subspace
-            Vector p(id1_size);
-            p.SetToZeros();
             const realdp *pppptr = ppp.ObtainReadData();
-            realdp *pptr = p.ObtainWritePartialData();
+            realdp *pptr = p.ObtainWriteEntireData();
             for (integer i = 0; i < id1_size; i++)
             {
                 pptr[i] = pppptr[id1[i]];
@@ -781,22 +776,12 @@ namespace ROPTLIB{
             Vector q = Px(p);
             r_cg = r_cg + alpha * q;
 
-            // Build d for error checking - d = v_bar + w at id1, v_hat at id2
-            // Using Element.h operations for cleaner code
-            Vector d_vec(n, r);
-            d_vec.SetToZeros();
-
-            // d(id1) = v_bar + w
+            // Inactive entries remain unchanged, equal to v.
+            realdp *dptr = d_vec.ObtainWritePartialData();
+            const realdp *vbarptr = v_bar.ObtainReadData();
+            const realdp *wptr = w.ObtainReadData();
             for (integer k = 0; k < id1_size; ++k)
-            {
-                d_vec[id1[k]] = v_bar[k]+w[k];   // id1 should be 0-based
-            }
-
-            // d(id2) = v_hat
-            for (integer k = 0; k < id2_size; ++k)
-            {
-                d_vec[id2[k]] = v_hat[k];  // id2 should be 0-based
-            }
+                dptr[id1[k]] = vbarptr[k] + wptr[k];
 
             // Update tt - track accumulated quadratic form
             tt = tt + alpha * ppp;
@@ -809,10 +794,11 @@ namespace ROPTLIB{
             Variable xPlusD(x);
             xPlusD = x + d_vec;
             realdp err_2 = egf.DotProduct(d_vec) + 0.5 * err_1
-            + Prob->g(xPlusD) - Prob->g(x);
+            + Prob->g(xPlusD) - gx;
 
             // Early stopping check 3 - if energy conditions violated, backtrack
-            realdp d_norm_squared = d_vec.Fnorm() * d_vec.Fnorm();
+            const realdp d_norm = d_vec.Fnorm();
+            realdp d_norm_squared = d_norm * d_norm;
 
             if (err_1 < gamma * d_norm_squared || err_2 > 0)
             {
@@ -823,17 +809,13 @@ namespace ROPTLIB{
 
             // Update residual norm - monitor convergence
             realdp rold_rold = r_r;
-            r_r = r_cg.Fnorm() * r_cg.Fnorm();
-            realdp norm_r = r_cg.Fnorm();
-
-            // Stopping criterion check - adaptive tolerance based on progress
-            // MATLAB uses min(norm_r0^theta, kappa).
-            realdp threshold = std::min(std::pow(norm_r0, theta), kappa);
+            const realdp norm_r = r_cg.Fnorm();
+            r_r = norm_r * norm_r;
 
             // Check convergence - linear vs superlinear
             if (norm_r <= norm_r0 * threshold)
             {
-                if (kappa < std::pow(norm_r0, theta))
+                if (kappa < forcing)
                 {
                     *status = RPNCG_LINEAR;      // kappa stopping condition
                 } else {

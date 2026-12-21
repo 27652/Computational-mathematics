@@ -52,7 +52,7 @@ namespace ROPTLIB{
         Vector tCG(const Variable &x, const Vector &egf, const Vector &v,
             realdp nv, const std::vector<integer> &id1,
             const std::vector<integer> &id2, const Vector &Blambda,
-            const Vector &tmp11, realdp t, integer *inner_it,
+            const Vector &tmp11, realdp t, realdp gx, integer *inner_it,
             RPNCGTCGStatus *status);
     };
 }; /* end of ROPTLIB namespace */

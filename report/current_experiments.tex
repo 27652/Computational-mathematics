@@ -1,0 +1,118 @@
+% !TeX program = xelatex
+% Standalone Overleaf-ready supplement; compile with XeLaTeX.
+\documentclass[11pt,a4paper]{article}
+\usepackage{xeCJK}
+\IfFontExistsTF{SimSun}{\setCJKmainfont{SimSun}}{\IfFontExistsTF{Noto Serif CJK SC}{\setCJKmainfont{Noto Serif CJK SC}}{\setCJKmainfont{FandolSong-Regular}}}
+\IfFontExistsTF{SimSun}{\setCJKmonofont{SimSun}}{\IfFontExistsTF{Noto Serif CJK SC}{\setCJKmonofont{Noto Serif CJK SC}}{\setCJKmonofont{FandolSong-Regular}}}
+\usepackage{amsmath,booktabs,geometry,array}
+\geometry{margin=23mm}
+\title{RPN--CG 的 C++ 移植进度与实验补充}
+\author{ROPTLIB 项目}
+\date{2026 年 12 月 21 日}
+\begin{document}
+\maketitle
+\section{实现状态}
+实现位于 \texttt{ROPTLIB/Solvers/} 中的 \texttt{RPNCG.h}、\texttt{RPNCG.cpp}。类继承链为
+\texttt{Solvers $\to$ SolversNSM $\to$ RPNCG}；\texttt{StieSPCA} 继承
+\texttt{Problem}，\texttt{Stiefel} 继承 \texttt{Manifold}，后两者由求解器借用而非拥有。
+问题为
+\[\min_{X^\top X=I} -\|BX\|_F^2+\lambda\|X\|_1.\]
+\texttt{SetProbX} 绑定外在 Stiefel 坐标并启用梯度/Hessian；
+\texttt{SetDefaultParams}、\texttt{SetParams}、\texttt{CheckParams} 负责参数；\texttt{Run} 负责外层迭代；
+\texttt{FindDir} 通过半光滑 Newton--CG 求近端方向 $v$，\texttt{ApplyBB}
+提供二阶算子，\texttt{tCG} 在活动集上求修正 $w$，\texttt{ProxResidual}
+用于计时之外的固定步长后验诊断。主要成员 $\tau,\gamma,\vartheta,\rho_1,\rho_2,w_1,w_2,\theta,\kappa$
+控制能量判据、回溯和内层停止；\texttt{Max\_Inner\_Iter} 控制截断 CG 上限，
+\texttt{totalSSN}、\texttt{totalTCG}、\texttt{lastError} 记录内部迭代与终止误差。公共状态
+\texttt{x1,x2,f1,f2}、\texttt{iter,ComTime} 与 \texttt{nf,ng,nH,nR} 从基类继承。
+
+一次外层迭代先求 $v$、按 $(X+v)_i\ne0$ 且 $|X_i|\ge\|v\|_F$ 划分活动集，
+再以 $u_{\mathcal I_1}=v_{\mathcal I_1}+w,\ u_{\mathcal I_2}=v_{\mathcal I_2}$
+形成方向；根据 tCG 状态调整近端步长并执行 polar 回缩及有限回溯，
+使用 $\min(\|v\|_F,\|u\|_F)$ 停止。乘子热启动跨外层迭代保留。
+\texttt{Prob/Mani} 是非拥有指针，\texttt{Vector/Variable} 使用值语义和共享存储写时复制；
+活动索引用 \texttt{std::vector} 管理，没有在 RPNCG 内手动分配/释放。
+投影矩阵只构建 $|\mathcal I_1|\times p(p+1)/2$ 的工作区，
+仍会产生子向量和矩阵乘法临时对象。当前有未提交的缓存优化，不把其效果混入历史数据。
+
+\section{匹配输入的三方法实验（历史记录）}
+共享输入：$m=50,n=800,p=5,\lambda=0.8$、同一 $B,X_0$，最多 1000 步，
+各自原生停止判据容忍度 $10^{-6}$。来源：\texttt{report/results/all\_results.csv}。
+计时不含输入生成、问题构造和后验诊断；C++ 历史值来自 GCC 14.2/系统 BLAS，
+MATLAB 历史值随仓库提供，机器/BLAS 信息无法独立核实。
+\begin{center}\small
+\begin{tabular}{lrrr}\toprule
+指标 & C++ RPN--CG & C++ IRPG & MATLAB RPN--CG\\\midrule
+外层步数 & 147 & 552 & 172\\
+三次时间中位数（秒） & 0.484590 & 0.500870 & 0.216604\\
+最终目标值 & $-38.50512326$ & $-38.81483180$ & $-38.81483180$\\
+固定步长近端残差 & $1.229\cdot10^{-9}$ & $1.204\cdot10^{-6}$ & $1.860\cdot10^{-8}$\\
+$f$ 调用 & 193 & 815 & 189\\
+$g$ 调用 & 1473 & 815 & 821\\
+梯度调用 & 148 & 562 & 173\\
+Hessian 作用 & 640 & 0 & 632\\
+prox 调用 & 615 & 1014 & 730\\
+广义 Jacobian 作用 & 1293 & 4127 & 1473\\
+回缩调用 & 192 & 814 & 188\\\bottomrule
+\end{tabular}
+\end{center}
+计数为实际被调用函数次数；IRPG 和 RPN--CG 使用不同内层算法，单项计数不能换算为同等成本。
+RPN--CG 的 C++ 与 MATLAB 最终目标值相差约 0.30970854，不能把耗时比解释成同精度加速。
+
+\section{本机复测 MATLAB 与补充参考实验}
+本机 MATLAB R2024b（Windows、单线程 MKL 2024.1）从同一 CSV 读取 $B,X_0$，
+三次时间为 0.395395、0.2147995、0.2697725 秒，中位数 0.2697725 秒；
+每次 172 步，目标值 $-38.814831798422503$，$f/g/\nabla f/H/\mathrm{prox}/J/R$
+的调用数依次为 189/821/173/632/730/1473/188。第一轮可能含 MATLAB 预热。
+这次重跑使用 \texttt{report/results/2026-12-21-local/run\_matlab\_local.m}；
+不能将 Windows/MKL 的时间与 WSL/系统 BLAS 的 C++ 时间归因为语言差异。
+
+\texttt{matlab submit/RPN-CG/SPCA/rand\_data/table\_rand.m} 另有
+ManPG、ManPG-Ada、ManPQN、RPN--CG 和 RPN--CGH 的 MATLAB 实验。
+其 $n=800,p=8,\lambda=0.8$ 行中，汇总的 RPN--CG 平均 215.05 步、0.60 秒，
+ManPG 平均 4232.80 步、3.56 秒；基于 $A^\top$ 奇异向量初始化，20 个被接受的种子，
+停止值 $10^{-10}$，与本次 $p=5$ 的共享输入及容忍度不同。
+\texttt{SPCA/RPNCG\_vs\_RPNCGH.m} 还比较不同 $\epsilon$ 的二阶方法，
+但固定同一随机种子重复 20 次，不能视为 20 份独立样本。
+这些现存汇总表不包含 Hessian/prox 等调用次数，因而只作背景，不能替代匹配输入的计数实验。
+
+\section{本机 C++ 重跑与并列记录}
+用现有 \texttt{ROPTLIB/benchmark.sh} 在 WSL Kali 上重新编译当前工作区源码
+（含尚未提交的 RPN--CG 缓存优化），GCC 15.2、\texttt{-O2}、系统 BLAS/LAPACK、
+BLAS/OMP 环境线程数 1。生成的 $B$ 和 $X_0$ 与 MATLAB 从历史 CSV 读取的文件
+SHA-256 逐字节一致。每种方法运行三次，时间为 \texttt{std::chrono::steady\_clock}
+墙钟时间，包含算法输出；排除问题构造、输入导出及后验诊断。
+\begin{center}\small
+\begin{tabular}{lrrr}\toprule
+指标 & C++ RPN--CG（当前） & C++ IRPG & MATLAB RPN--CG（本机）\\\midrule
+迭代次数 & 147 & 552 & 172\\
+第 1 次（秒） & 0.220173 & 0.241147 & 0.395395\\
+第 2 次（秒） & 0.205018 & 0.246894 & 0.214800\\
+第 3 次（秒） & 0.214227 & 0.243585 & 0.269773\\
+时间中位数（秒） & 0.214227 & 0.243585 & 0.269773\\
+目标值 & $-38.50512326$ & $-38.81483180$ & $-38.81483180$\\
+固定步长近端残差 & $1.229\cdot10^{-9}$ & $1.204\cdot10^{-6}$ & $1.860\cdot10^{-8}$\\
+$f$ 调用 & 193 & 815 & 189\\
+$g$ 调用 & 833 & 815 & 821\\
+梯度调用 & 148 & 562 & 173\\
+Hessian 作用 & 640 & 0 & 632\\
+prox 调用 & 468 & 1014 & 730\\
+广义 Jacobian 作用 & 1293 & 4127 & 1473\\
+回缩调用 & 192 & 814 & 188\\\bottomrule
+\end{tabular}
+\end{center}
+该工作区 RPN--CG 与历史 C++ 记录的目标值、迭代数、后验残差及
+$f/\nabla f/H/J/R$ 计数相同，$g$ 调用从 1473 降至 833，prox 调用从 615 降至 468；
+由于编译器/环境不同，\emph{不能}由两份 CSV 推断优化带来的时间加速。
+本机 C++ 两方法在同一 WSL 构建和相同输入上有可比计时；
+MATLAB 则运行于 Windows/MKL，时间仅并列展示，不能计算可信的跨语言加速比。
+且 C++ RPN--CG 的目标值高约 0.3097，应先定位迭代轨迹的首次分岔。
+原始数据分别为 \texttt{report/results/2026-12-21-local/} 目录中的
+\texttt{cpp\_results\_local.csv} 和 \texttt{matlab\_results\_local.csv}。
+
+\section{后续工作}
+对照 C++/MATLAB 的逐步 $F,t,\|v\|_F,\|u\|_F$、活动集与 tCG 状态，
+定位首次分歧；在同一运行时与 BLAS/线程设定下重复计时，再评价优化前后性能。
+更多说明见配套进度说明文件；本文件可上传 Overleaf 以 XeLaTeX 编译，
+但本地生成不等于已经创建云端项目。
+\end{document}

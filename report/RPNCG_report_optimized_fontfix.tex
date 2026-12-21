@@ -1,0 +1,283 @@
+% !TeX program = xelatex
+\documentclass[11pt,a4paper]{article}
+\usepackage{xeCJK}
+% Chinese font selection: Windows, Linux and macOS.
+% Use existing fonts rather than requiring a particular distribution.
+\IfFontExistsTF{SimSun}{
+  \setCJKmainfont{SimSun}
+  \setCJKmonofont{SimSun}
+  \IfFontExistsTF{Microsoft YaHei}{
+    \setCJKsansfont{Microsoft YaHei}
+  }{\setCJKsansfont{SimSun}}
+}{
+  \IfFontExistsTF{Noto Serif CJK SC}{
+    \setCJKmainfont{Noto Serif CJK SC}
+    \IfFontExistsTF{Noto Sans CJK SC}{
+      \setCJKsansfont{Noto Sans CJK SC}
+    }{\setCJKsansfont{Noto Serif CJK SC}}
+    \IfFontExistsTF{Noto Sans Mono CJK SC}{
+      \setCJKmonofont{Noto Sans Mono CJK SC}
+    }{\setCJKmonofont{Noto Serif CJK SC}}
+  }{
+    \IfFontExistsTF{Songti SC}{
+      \setCJKmainfont{Songti SC}
+      \setCJKmonofont{Songti SC}
+      \IfFontExistsTF{PingFang SC}{
+        \setCJKsansfont{PingFang SC}
+      }{\setCJKsansfont{Songti SC}}
+    }{
+      \IfFontExistsTF{FandolSong-Regular}{
+        \setCJKmainfont{FandolSong-Regular}
+        \setCJKsansfont{FandolSong-Regular}
+        \setCJKmonofont{FandolSong-Regular}
+      }{
+        \PackageError{RPNCG-report}{No supported Chinese font found}
+          {Install SimSun or Noto Serif CJK SC, then run XeLaTeX again.}
+      }
+    }
+  }
+}
+\usepackage{amsmath,amssymb,booktabs,geometry,array,hyperref}
+\geometry{margin=23mm}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue}
+\newcommand{\code}[1]{\texttt{#1}}
+\title{RPN-CG 算法的 C++ 移植实现\\与数值测试报告}
+\author{ROPTLIB 项目}
+\date{2026 年 12 月 21 日}
+\begin{document}
+\maketitle
+\begin{abstract}
+目前已完成 RPN-CG 的 C++ 版本：以论文附带的 MATLAB 实现为参考，将其外层迭代、半光滑 Newton-CG 近端方向求解、约束投影截断 CG 及双步接受策略翻译为 C++，并集成到 ROPTLIB。本文说明类关系、成员函数与变量、运行逻辑、内存管理及实测结果。使用同一稀疏 PCA 数据和初值完成 C++ RPN-CG 与一阶 IRPG 的三次比较；并补入用户提供的 MATLAB RPN-CG 三轮实际运行数据，形成三种方法的效果、耗时和计算次数对照。由于两端运行环境尚未核实且 RPN-CG 到达不同目标值，不能将耗时差直接解释为语言或算法加速比。
+\end{abstract}
+
+\section{问题与类关系}
+当前实现以 Stiefel 流形上的稀疏 PCA 为实验对象：
+\[
+ \min_{X^\top X=I_p} F(X)=f(X)+g(X)
+ =-\|BX\|_F^2+\lambda\|X\|_1.
+\]
+其中 $B\in\mathbb R^{m\times n}$，$X\in\mathbb R^{n\times p}$。
+\code{RPNCG} 直接继承 \code{SolversNSM}，后者继承 \code{Solvers}；没有继承光滑牛顿求解器 \code{RNewton}，因为两个算法的子问题和全局化策略不同。
+\begin{center}
+\begin{tabular}{p{.42\linewidth}p{.49\linewidth}}
+\toprule
+类或关系 & 职责 \\ \midrule
+\code{Solvers} $\to$ \code{SolversNSM} $\to$ \code{RPNCG}
+& 继承公共参数、运行准备、方向统计及非光滑求解接口。\\
+\code{StieSPCA} 继承 \code{Problem}
+& 提供 $f,g$、欧氏梯度、欧氏 Hessian 作用、近端映射和广义 Jacobian。\\
+\code{Stiefel} 继承 \code{Manifold}
+& 提供初始点、切空间及回缩运算。\\
+\code{RPNCG} 使用 \code{Prob}、\code{Mani}
+& 借用优化问题及流形对象，不转移所有权。\\
+\code{Element/SmartSpace}
+& 统一矩阵向量表示、共享数据及线性代数运算。\\ \bottomrule
+\end{tabular}
+\end{center}
+在 C++ 代码中使用 \code{EucHessianEta} 加几何修正，而不是直接调用光滑 RNewton 的黎曼 Hessian。当前求解器要求外在 Stiefel 坐标，实验选择欧氏度量与 polar 回缩；不能据此宣称适用于任意嵌入流形。
+
+\section{成员函数与成员变量}
+\begin{center}
+\small
+\begin{tabular}{p{.33\linewidth}p{.58\linewidth}}
+\toprule
+函数 & 功能 \\ \midrule
+\code{RPNCG}, \code{SetProbX} & 初始化并绑定问题、流形及初值，启用梯度和 Hessian。\\
+\code{SetDefaultParams}, \code{SetParams}, \code{CheckParams} & 参数默认值、映射配置及合法性检查。\\
+\code{Run} & 外层迭代、索引划分、方向合成、全局化与停止。\\
+\code{FindDir} & 乘子方程半光滑 Newton-CG，返回近端方向并更新乘子热启动。\\
+\code{ApplyBB} & 二阶算子作用，累计 Hessian 作用次数。\\
+\code{tCG} & 求解活动坐标上的受限二次子问题，返回修正方向和状态。\\
+\code{UpdateData}, \code{PrintInfo}, \code{PrintFinalInfo} & 保留基类接口，RPNCG 无拟牛顿状态更新，输出迭代统计。\\
+\code{ProxResidual} & 对给定点及固定步长计算共同近端方向残差，实验计时之外调用。\\
+\bottomrule
+\end{tabular}
+\end{center}
+文件作用域的 \code{Aop/AstarOp}、\code{ProxAt/JacobianAt}、\code{GatherVector}、\code{BuildBbar} 与 \code{cmidx} 分别负责约束算子、近端接口适配、索引提取、约束矩阵构造及列主序索引转换。
+
+\begin{center}
+\small
+\begin{tabular}{p{.42\linewidth}p{.49\linewidth}}
+\toprule
+成员变量 & 含义与默认值 \\ \midrule
+$\tau=100,\gamma=0.01,\vartheta=0.01$ & 二次惩罚、能量及曲率判据。\\
+$\rho_1=10^{-3},\rho_2=0.5$ & 充分下降和回溯缩减系数。\\
+$w_1=1.1,w_2=0.9$ & 近端步长调整系数。\\
+$\theta=0.5,\kappa=0.1$ & tCG 自适应残差条件。\\
+\code{Max\_Inner\_Iter}, \code{max\_innit} & 用户可配置上限（默认 0 表示不另加上限）；实际使用 $\mathrm{round}(1.2|\mathcal I_1|)$。\\
+\code{totalSSN}, \code{totalTCG}, \code{lastError} & 半光滑 Newton、截断 CG 次数及外层最近误差。\\
+继承的 \code{x1,x2,f1,f2,Prob,Mani} & 迭代点、函数值、问题与流形指针。\\
+继承的 \code{nf,ng,nH,nR,iter,ComTime} & 计算次数、迭代数及耗时。\\
+\bottomrule
+\end{tabular}
+\end{center}
+局部运行状态包括 $t,n_v,n_u$、乘子 \code{Dinitial}、索引集合、\code{flag}、旧点及旧方向等。与原先重复的参数结构相比，本次保留唯一的类成员参数来源。
+
+\section{运行逻辑与 MATLAB 移植}
+\subsection{外层流程}
+\begin{enumerate}
+\item 调用父类 \code{Run} 准备计时及历史记录，计算 $F(X)$ 和 $\nabla f(X)$，SPCA 取 $t_0=1/L,\ L=2\|B\|_2^2$。
+\item 通过 \code{FindDir} 求近端方向 $v$，跨外层迭代保存乘子热启动。
+\item 根据 $(X+v)_i\ne0$ 且 $|X_i|\ge\|v\|_F$ 划分 $\mathcal I_1,\mathcal I_2$。
+\item 通过 \code{tCG} 计算 $\mathcal I_1$ 上的修正 $w$，组装 $u_{\mathcal I_1}=v_{\mathcal I_1}+w,\ u_{\mathcal I_2}=v_{\mathcal I_2}$。
+\item 更新近端参数 $t$；根据 tCG 状态进入普通下降回溯或双步接受策略。保留参考 MATLAB 的至多三次回溯机制。
+\item 更新迭代点、函数值、梯度与统计。默认保留 MATLAB 的绝对判据 $\min(\|v\|_F,\|u\|_F)\le\mathrm{Tolerance}$，同时支持时间、最大迭代限制和自定义停止函数。基类 \code{Stop\_Criterion} 的其他枚举并未切换这一原始判据。
+\end{enumerate}
+
+\subsection{近端方向与二阶修正}
+定义 $\mathcal A_X(\eta)=-\operatorname{sym}(X^\top\eta)$、
+$\mathcal A_X^*(\Lambda)=-X\operatorname{sym}(\Lambda)$。
+\[
+ B(\Lambda)=X-t\big(\nabla f(X)-\mathcal A_X^*(\Lambda)\big),\qquad
+ v=\operatorname{prox}_{tg}(B(\Lambda))-X.
+\]
+通过半光滑 Newton-CG 求解 $\mathcal A_X(v)=0$，将 MATLAB 的步长参数 $t$ 适配为 \code{ProxW/CalJW} 的标量权重 $1/t$。二阶算子为
+\[
+ \mathcal B_X[Y]=\nabla^2 f(X)[Y]
+ +Y(X^\top B_\Lambda)+X\operatorname{sym}(Y^\top B_\Lambda),\qquad B_\Lambda=X\Lambda.
+\]
+截断 CG 在 $\bar B_X^\top w=0$ 下最小化受限二次模型，通过
+$P(z)=z-\bar B_X(\bar B_X^\top\bar B_X)^\dagger\bar B_X^\top z$
+进行投影，保留参考代码的七种退出状态（最大迭代、两种初期退出、曲率不足、能量失败、线性/超线性残差条件）。
+\subsection{本次实现调整}
+统一头文件和方法声明风格，完成参数配置、历史记录、Hessian 计数和最终输出；将初始 tCG 状态、长度为 5 的非单调窗口、活动集迭代上限及伪逆绝对截断阈值 $10^{-8}$ 对齐 MATLAB 参考代码。保留对零活动集和不合法 CG 分母的保护。未证明逐步浮点等价，原代码的回溯上限和终止规则也不是本次新增收敛理论。
+
+\section{内存管理}
+\code{Prob} 和 \code{Mani} 为非拥有指针，测试中的流形与问题对象先于求解器构造、晚于求解器析构。
+\code{Variable/Vector} 是 ROPTLIB 值对象，\code{SmartSpace} 支持共享存储与写时复制；写入延迟分配的向量前显式分配或清零。活动索引采用 \code{std::vector<integer>}；MATLAB 1-based 索引转换为 C++ 0-based 列主序。无需在 RPNCG 中手写 \code{new/delete}。
+\code{BuildBbar} 直接生成 $k\times d$ 矩阵（$k=|\mathcal I_1|,d=p(p+1)/2$），避免显式三维基张量及 $np\times d$ 完整重排矩阵；仍需存储 $d\times d$ Gram 矩阵及伪逆。Hessian 采用向量作用，不构造 $np\times np$ 全矩阵。子向量提取和矩阵乘法仍会产生临时对象，故不能称为零拷贝。
+
+\section{数值实验设置}
+\code{test/BenchmarkRPNCG.cpp} 使用种子 2，$n=800,m=50,p=5,\lambda=0.8$，逐列去均值并归一化 $B$，同一个 $B,X_0$ 供所有方法使用，并导出 CSV。
+C++ 使用 GCC 14.2.0、\code{-O2}、系统 BLAS/LAPACK，线程环境变量设为 1；每个方法运行三次，报告墙钟时间中位数，计时不含问题构造及固定步长诊断，但含算法原有输出。
+最大外层迭代 1000，容忍度 $10^{-6}$；各方法保留原生停止条件：RPNCG 为 $\min(n_v,n_u)$，IRPG 为其加权方向范数。相同容忍度不等同于完全相同的终止精度，因此另外报告固定 $t=1/L$ 下的 $\|v_t(X)\|_F/t$（用同一近端求解器后验计算），以及正交误差 $\|X^\top X-I\|_F$。
+稀疏率按 $|X_{ij}|<10^{-5}$ 计数，不修改最终点。
+
+\section{C++ 实测结果}
+\begin{center}
+\small
+\begin{tabular}{lrr}
+\toprule
+指标 & RPNCG & IRPG \\ \midrule
+外层迭代数 &147&552\\
+墙钟时间中位数（秒） &0.484590&0.500870\\
+三次耗时范围（秒） &0.479632--0.491668&0.496625--0.503108\\
+目标函数值 &$-38.50512326$&$-38.81483180$\\
+固定步长近端残差 &$1.229\times10^{-9}$&$1.204\times10^{-6}$\\
+正交误差 &$1.669\times10^{-15}$&$1.871\times10^{-15}$\\
+稀疏率 &46.55\%&47.10\%\\ \bottomrule
+\end{tabular}
+\end{center}
+\begin{center}
+\small
+\begin{tabular}{lrr}
+\toprule
+主要调用计数 & RPNCG & IRPG \\ \midrule
+光滑函数 $f$ &193&815\\
+非光滑函数 $g$ &1473&815\\
+欧氏梯度 &148&562\\
+Hessian-向量积 &640&0\\
+近端映射 &615&1014\\
+广义 Jacobian 作用 &1293&4127\\
+回缩 &192&814\\
+半光滑 Newton 日志计数 &321&453\\
+外层修正 tCG 日志计数 &506&不适用\\
+IRPG 内部 SMCG 日志计数 &不单独报告&3674\\ \bottomrule
+\end{tabular}
+\end{center}
+前七项由测试中的 \code{CountedSPCA/CountedStiefel} 以虚函数调用计数，包含内层调用、不含后验诊断。内部迭代计数来自算法日志，两者的 CG 类型不同，不将它们直接相加比较。
+该样例 RPNCG 外层步数明显较少，且后验残差更小，耗时中位数略短；IRPG 最终目标值更低、稀疏率略高。非凸问题可能收敛到不同局部解，故不能据此得出相同精度下普遍加速或目标值更优的结论。IRPG 的最小步长警告属于原算法输出并计入墙钟时间；另尝试 IARPG 时未获得完整有效结果，未列作成功比较。
+
+
+\section{MATLAB 二阶对照与复现实验}
+原论文 MATLAB RPN-CG 是本 C++ 版本的翻译来源。用户于 2026 年 12 月 21 日提供 \code{matlab\_results.csv}，包含三次运行的全部指标。本节数据来自该文件；本环境并未重新执行 MATLAB。该文件的字段与配套计数脚本一致，三轮迭代数、目标值、残差、稀疏率和调用次数均一致。虽然配套脚本设计为读取相同的 $B,X_0$，CSV 本身不含输入哈希或硬件配置，故尚不能单凭该文件确认输入与运行环境。
+\subsection{效果与时间}
+\begin{center}
+\small
+\begin{tabular}{lrrr}
+\toprule 指标 & C++ RPN-CG & C++ IRPG & MATLAB RPN-CG \\ \midrule
+外层迭代数 &147&552&172\\
+第 1 次时间（秒） &0.484590&0.496625&0.318188\\
+第 2 次时间（秒） &0.491668&0.503108&0.215223\\
+第 3 次时间（秒） &0.479632&0.500870&0.216604\\
+时间中位数（秒） &0.484590&0.500870&0.216604\\
+最终目标值 &$-38.50512326$&$-38.81483180$&$-38.81483180$\\
+固定步长近端残差 &$1.229\times10^{-9}$&$1.204\times10^{-6}$&$1.860\times10^{-8}$\\
+正交误差 &$1.669\times10^{-15}$&$1.871\times10^{-15}$&$3.365\times10^{-15}$\\
+稀疏率 &46.55\%&47.10\%&47.10\%\\ \bottomrule
+\end{tabular}
+\end{center}
+C++ RPN-CG 比 MATLAB 版本少 25 次外层迭代（约 14.53\%），但记录的耗时中位数约为 MATLAB 的 2.237 倍。MATLAB 第一轮耗时较后两轮长，因此选用中位数作为代表值；是否存在预热影响尚未验证。由于 MATLAB 主机、软件版本、BLAS 线程设置及实际计时边界未独立核实，耗时比仅是本组记录的描述性统计，不能视为同平台、同精度的跨语言速度比。
+
+\subsection{主要计算次数}
+\begin{center}
+\small
+\begin{tabular}{lrrr}
+\toprule 指标 & C++ RPN-CG & C++ IRPG & MATLAB RPN-CG \\ \midrule
+光滑函数 $f$ &193&815&189\\
+非光滑函数 $g$ &1473&815&821\\
+欧氏梯度 &148&562&173\\
+Hessian-向量积 &640&0&632\\
+近端映射 &615&1014&730\\
+广义 Jacobian 作用 &1293&4127&1473\\
+回缩 &192&814&188\\ \bottomrule
+\end{tabular}
+\end{center}
+C++ RPN-CG 的梯度、近端、广义 Jacobian 调用次数较 MATLAB 少，但 Hessian 作用和回缩次数略多。特别地，C++ 的 $g$ 调用数比 MATLAB 多 652 次：当前 tCG 中的 \code{Prob->g(xPlusV)-Prob->g(x)} 和 \code{Prob->g(xPlusD)-Prob->g(x)} 会重复计算固定点的 $g(x)$，而 MATLAB 直接使用缓存的 \code{x.hx}。这一计数差异部分反映缓存策略而非数学工作量等价；建议在后续重构中缓存每次外层迭代的 $g(x)$ 并重新测试，不在本次更新中改变算法源码。
+
+\subsection{移植一致性与结论}
+两端二阶算法都产生很小的近端残差和正交误差，但最终目标值并不一致：
+\[
+ F(X_{\mathrm{C++}})-F(X_{\mathrm{MATLAB}})
+ \approx 0.30970854.
+\]
+MATLAB RPN-CG 与 C++ IRPG 的目标值相差约 $4.36\times10^{-9}$，且二者稀疏率一致。这与非凸问题可能到达不同驻点相符，但也提示 C++ 和 MATLAB 的迭代轨迹需进一步核验，不能仅依据最终残差判定翻译逐步等价。目标值接近也不证明最终迭代点完全相同。建议：
+\begin{enumerate}
+\item 固定并验证两端 $B,X_0$ 的哈希值，在相同机器、相同线程设置下重新计时。
+\item 导出前若干次外层迭代的函数值、$t,n_v,n_u$、活动集合与 tCG 状态，定位首次超出数值容忍度的分歧。
+\item 若出现分歧，逐层比较半光滑 Newton 乘子残差、CG 退出条件、伪逆投影、回缩及双步接受决策，并核对末次停止状态。
+\item 缓存固定点非光滑函数值、统一计数后复测。报告耗时及共同残差，不把不同目标值的结果解释为同等解质量下的性能优势。
+\end{enumerate}
+\subsection{复现文件}
+C++ 执行 \code{bash benchmark.sh} 可编译、运行并生成 \code{benchmark-build/cpp\_results.csv}。MATLAB 在 \code{matlab-benchmark/benchmark\_matlab.m} 中运行计数驱动；随包 \code{results/} 保留共享输入、C++ 原始记录、用户提供的 MATLAB 原始记录及合并数据。计时均按各自报告的原始口径，后验诊断不计入配套脚本的算法统计。本次只根据上传记录更新报告和实验文件，没有修改 C++ 或 MATLAB 算法，也没有重新执行跨语言实验。
+
+
+\section{后续 C++ 性能优化}
+本节新增对 C++ RPN-CG 实现的保守优化及同环境前后实验。前述 C++ 与 MATLAB 的跨语言对比保留为优化前的历史数据，不与新计时混用。优化不修改外层迭代、接受条件、近端步长规则或内外层容忍度。
+\subsection{实现优化}
+\begin{itemize}
+\item 缓存当前点 $g(X)$。在每次试探点目标函数求值时更新 $g_2$，迭代点接受后令 $g_1=g_2$。将 $g_1$ 传入 tCG，避免每次能量检查重新扫描不变的当前点。双步回退和普通回溯均通过同一试探点求值函数更新缓存。
+\item 缓存半光滑 Newton-CG 已求出的近端方向。对初始、试探、保护投影及固定点更新分别保存候选方向，只在对应乘子被接受时更新结果；最终不再重复调用近端映射。标量权重 $1/t$ 与 $X^\top$ 在一次 FindDir 内只构建一次。
+\item 缓存约束矩阵转置 $\bar B_X^\top$；每次 tCG 迭代复用试探矩阵、活动子向量和方向工作区。VV 非活动位置始终为零，方向的非活动位置始终等于 $v$；仅覆写活动分量。
+\item 外层复用索引容器，避免重复提取 $v$ 的两个子向量；直接复制 $v$ 并在活动位置加 $w$。同时避免重复范数计算和固定残差阈值的幂运算。存储修改通过 ROPTLIB 的写时复制接口完成。
+\end{itemize}
+\subsection{优化前后时间及计算次数}
+GCC、\code{-O2}、BLAS/LAPACK、线程设置保持一致；使用原来的 $n=800,m=50,p=5$、种子 2 的共享数据与初值，每种版本分别运行 5 次并交替顺序。
+\begin{center}\small
+\begin{tabular}{lrr}
+\toprule 指标 & 优化前 & 优化后 \\ \midrule
+运行时间中位数（秒） &0.508844&0.447471\\
+外层迭代 &147&147\\
+最终目标值 &$-38.50512326$&$-38.50512326$\\
+固定步长近端残差 &$1.229\times10^{-9}$&$1.229\times10^{-9}$\\
+正交约束误差 &$1.669\times10^{-15}$&$1.669\times10^{-15}$\\
+$f$ 调用 &193&193\\
+$g$ 调用 &1473&833\\
+梯度调用 &148&148\\
+Hessian-向量积 &640&640\\
+近端映射 &615&468\\
+广义 Jacobian &1293&1293\\
+回缩 &192&192\\
+半光滑 Newton 迭代 &321&321\\
+截断 CG 迭代 &506&506\\ \bottomrule
+\end{tabular}
+\end{center}
+中位时间下降 12.06\%（约 1.137 倍加速），非光滑函数调用下降 43.45\%，近端映射调用下降 23.90\%。五轮优化前后导出的目标函数与方向范数序列、最终矩阵 CSV 完全一致，生成的数据及初值也与上一节历史实验相同。另用 $n=120,m=30,p=3$、种子 7 验证，两个版本均为 99 次迭代，最终目标值 $-6.16378945$、近端残差 $3.295\times10^{-10}$；导出轨迹与最终矩阵逐字节一致。小规模单轮时间为 0.023349 秒和 0.021778 秒，不能据此作稳健性能结论。
+\subsection{复现与局限}
+完整测试目录提供优化前后源码、\code{compare.sh}、对照测试源文件、每轮原始 CSV 和日志以及汇总 \code{optimization\_results.csv}。在两个已测输入上导出数值轨迹相同，不足以证明所有问题及硬件上的严格迭代等价。耗时差是本环境的样本结果，未进行统计显著性检验；未重新运行 MATLAB，跨语言不同最终目标值的现象仍需独立定位。旧报告中的 C++/MATLAB 三方法实验保持原样。
+\section*{参考资料}
+\begin{itemize}
+\item Wen Huang and Wutao Si, A Riemannian Proximal Newton-CG Method, \url{https://arxiv.org/abs/2405.08365v2}；上传工程中的 MATLAB 参考驱动及 tCG。
+\item Wen Huang et al., ROPTLIB User Manual, 2024-12-26, \url{https://www.math.fsu.edu/~whuang2/pdf/USER_MANUAL_2024-12-26.pdf}；上传工程的相关头文件与实现。
+\end{itemize}
+\end{document}
