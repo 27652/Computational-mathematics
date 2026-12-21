@@ -1,111 +1,60 @@
+/*
+This file defines the Riemannian proximal Newton-CG method (RPN-CG).
+The implementation is translated from the MATLAB RPN-CG reference code.
+Solvers --> SolversNSM --> RPNCG
+*/
+
 #ifndef RPNCG_H
 #define RPNCG_H
 
-#include "Element.h"
-#include "Problem.h"
 #include "Solvers/SolversNSM.h"
-#include "Others/def.h"
-#include "f2c.h"
+#include <vector>
 
-namespace ROPTLIB {
+namespace ROPTLIB{
 
-enum RPNCGTCGStatus {
-    RPNCG_MAXITER = -1,
-    RPNCG_EARLY1 = 0,
-    RPNCG_EARLY2 = 1,
-    RPNCG_NEGATIVE_CURVATURE = 2,
-    RPNCG_EARLY3 = 3,
-    RPNCG_LINEAR = 4,
-    RPNCG_SUPERLINEAR = 5
-};
+    enum RPNCGTCGStatus { RPNCG_MAXITER = -1, RPNCG_EARLY1 = 0,
+        RPNCG_EARLY2, RPNCG_NEGATIVE_CURVATURE, RPNCG_EARLY3,
+        RPNCG_LINEAR, RPNCG_SUPERLINEAR };
 
+    class RPNCG : public SolversNSM{
+    public:
+        RPNCG(const Problem *prob, const Variable *initialx);
+        virtual ~RPNCG();
+        virtual void Run(void);
+        virtual void SetDefaultParams(void);
+        virtual void SetParams(PARAMSMAP params);
+        virtual void CheckParams(void);
 
-struct RPNCGParams
-{
-    realdp vartheta;
-    realdp gamma;
-    realdp rho1;
-    realdp rho2;
-    realdp w1;
-    realdp w2;
-    realdp theta;
-    realdp kappa;
-    integer max_innit;
+        /* Algorithm parameters. Max_Inner_Iter = 0 uses the MATLAB adaptive limit. */
+        realdp gamma, rho1, rho2, w1, w2, theta, kappa, vartheta, tau;
+        integer Max_Inner_Iter;
 
-    RPNCGParams()
-        : vartheta(0.01),
-          gamma(static_cast<realdp>(0.01)),
-          rho1(static_cast<realdp>(0.001)),
-          rho2(static_cast<realdp>(0.5)),
-          w1(static_cast<realdp>(1.1)),
-          w2(static_cast<realdp>(0.9)),
-          theta(static_cast<realdp>(0.5)),
-          kappa(static_cast<realdp>(0.1)),
-          max_innit(200)
-    {
-    }
-};
+        inline integer GetSSNIter(void) const { return totalSSN; };
+        inline integer GetTCGIter(void) const { return totalTCG; };
+        inline realdp GetLastError(void) const { return lastError; };
 
+        /* A common, fixed-step proximal direction diagnostic, outside timed runs. */
+        realdp ProxResidual(const Variable &x, realdp t) const;
 
-////////mainnnnnnnnnn///
-class RPNCG : public SolversNSM {
-public:
-    RPNCG(const Problem *prob, const Variable * initialx);
-    virtual ~RPNCG();
+    protected:
+        virtual void SetProbX(const Problem *prob, const Variable *initialx);
+        virtual void UpdateData(void);
+        virtual void PrintInfo(void);
+        virtual void PrintFinalInfo(void);
 
-    virtual void SetDefaultParams();
-    virtual void Run();
+    private:
+        integer max_innit, totalSSN, totalTCG;
+        realdp lastError;
+        Vector FindDir(const Variable &x, const Vector &egf, realdp t,
+            Vector *Dinitial, realdp innertol, integer *inneriter) const;
+        Vector ApplyBB(const Vector &y, const Variable &x,
+            const Problem *prob, const Vector &Blambda, const Vector &tmp11);
+        Vector tCG(const Variable &x, const Vector &egf, const Vector &v,
+            realdp nv, const std::vector<integer> &id1,
+            const std::vector<integer> &id2, const Vector &Blambda,
+            const Vector &tmp11, realdp t, integer *inner_it,
+            RPNCGTCGStatus *status);
+    };
+}; /* end of ROPTLIB namespace */
 
-    realdp gamma;
-    realdp rho1;
-    realdp rho2;
-    realdp w1;
-    realdp w2;
-    realdp theta;
-    realdp kappa;
-    realdp vartheta;
-    realdp tau;
-    integer max_innit=200;
-    integer max_inner_iter;// param 
-
-protected:// func
-    virtual void UpdateData();
-    virtual void PrintInfo();
-    virtual void PrintFinalInfo();
-
-private://tcg finddir func
-    Vector FindDir(
-        const Variable &x,
-        const Vector &egf,
-        realdp t,
-        Vector *Dinitial,
-        realdp innertol,
-        integer *inneriter
-    ) const;
-
-    Vector ApplyBB(
-        const Vector &y,
-        const Variable &x,
-        const Problem *Prob,
-        const Vector &Blambda,
-        const Vector &tmp11
-    ) const;
-
-    Vector tCG(
-        const Variable &x,
-        const Vector &egf,
-        const Vector &v,
-        realdp nv,
-const std::vector<integer> &id1,
-const std::vector<integer> &id2,
-        const Vector &Blambda,
-        const Vector &tmp11,
-        realdp t,
-        integer *inner_it,
-        RPNCGTCGStatus *status
-    ) const;
-};
-
-};
-
-#endif
+#endif /* end of RPNCG_H */
