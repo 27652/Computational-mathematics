@@ -28,21 +28,13 @@ target_sources(roptlib_test_rpncg_obj PRIVATE
 	Solvers/SolversSMTR.cpp
 	Solvers/RTRNewton.cpp
 	Solvers/RPNCG.cpp
-	Solvers/RTRNewton.cpp
-	Solvers/SolversSMTR.cpp
-	test/mainRPNCG.cpp
-	test/testRPNCG.cpp
-
-Manifolds/SmartSpace.cpp
-Manifolds/SphereTx.cpp
-Others/SparseMatrix.cpp
-Others/SparseBLAS/nist_spblas.cpp
-Problems/Problem.cpp
-Problems/SphereTxRQ.cpp
-
+	Manifolds/SmartSpace.cpp
+	Others/SparseMatrix.cpp
+	Others/SparseBLAS/nist_spblas.cpp
+	Problems/Problem.cpp
 )
 
-target_include_directories(roptlib_test_rpncg_obj PRIVATE
+target_include_directories(roptlib_test_rpncg_obj PUBLIC
 	${CMAKE_CURRENT_SOURCE_DIR}
 	${CMAKE_CURRENT_SOURCE_DIR}/Manifolds
 	${CMAKE_CURRENT_SOURCE_DIR}/Others
@@ -60,9 +52,10 @@ endif()
 
 
 add_executable(testRPNCG
-    $<TARGET_OBJECTS:roptlib_test_rpncg_obj>
+    test/mainRPNCG.cpp
+    test/testRPNCG.cpp
 )
-target_compile_options(roptlib_test_rpncg_obj PRIVATE
+target_compile_options(roptlib_test_rpncg_obj PUBLIC
     -include cstring
 )
 
@@ -72,6 +65,22 @@ set_target_properties(testRPNCG PROPERTIES
 
 
 target_link_libraries(testRPNCG PRIVATE
+    roptlib_test_rpncg_obj
     LAPACK::LAPACK
     BLAS::BLAS
 )
+
+add_executable(testRPNCGContracts
+    test/testRPNCGContracts.cpp
+)
+set_target_properties(testRPNCGContracts PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+target_link_libraries(testRPNCGContracts PRIVATE
+    roptlib_test_rpncg_obj
+    LAPACK::LAPACK
+    BLAS::BLAS
+)
+
+enable_testing()
+add_test(NAME RPNCGContracts COMMAND testRPNCGContracts)

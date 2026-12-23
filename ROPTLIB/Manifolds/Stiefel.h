@@ -151,6 +151,10 @@ namespace ROPTLIB{
         /*Compute the extrinsic representation of a vector that is orthogonal to the tangent space at x */
         virtual Vector &ObtainNorVerExtr(const Variable &x, const Vector &intretax, Vector *result) const;
 
+        /* Ambient extension of D P_x[eta] normal; eta is not projected. */
+        virtual Vector &WeingartenExtr(const Variable &x, const Vector &eta,
+            const Vector &normal, Vector *result) const;
+
 		/*IntrProjection is identity, i.e., result <-- v*/
         virtual Vector &IntrProjection(const Variable &x, const Vector &etax, Vector *result) const;
 

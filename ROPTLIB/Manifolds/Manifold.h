@@ -242,6 +242,13 @@ namespace ROPTLIB{
         Default: result <-- Zeros */
 		virtual Vector &ObtainNorVerExtr(const Variable &x, const Vector &intretax, Vector *result) const;
 
+        /* Extrinsic D P_x[eta] normal. Tangent eta and normal normal give the
+           Weingarten map. RPNCG also passes non-tangent ambient eta: each
+           implementation must define that extension without projecting eta
+           or result. Unsupported manifolds throw, never assume zero curvature. */
+        virtual Vector &WeingartenExtr(const Variable &x, const Vector &eta,
+            const Vector &normal, Vector *result) const;
+
         /*Compute result = \argmin_{p \in \T_x M} <p, etax> + 0.5 <p, Weight p> + h(R_x(p)),
         The proximal mapping of h and the jacobi of the proximal mapping are given in "prob" */
         Vector &TangentSpaceProximalMap(Variable &x, const Vector &etax, realdp SMtol, realdp SMlambda, integer ProxMaptype, integer iter, const Vector &Weight, const Problem *prob, Vector *inoutinitD, integer *outSMitertotal, integer *outSMCGitertotal, integer *outPMiter, Vector *result) const;

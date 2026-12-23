@@ -29,6 +29,13 @@ namespace ROPTLIB{
         realdp gamma, rho1, rho2, w1, w2, theta, kappa, vartheta, tau;
         integer Max_Inner_Iter;
 
+        /* Caller-supplied initial proximal step (e.g. 1/L). */
+        realdp InitialProxStep;
+        /* SSN settings; SMtol caps the initial squared-residual tolerance. */
+        realdp SMlambda, SMnu, SMtol, SMCGtol;
+        realdp SMeta1, SMeta2, SMgamma1, SMgamma2, SMbeta;
+        integer SMmaxiter, SMCGmaxiter, SMwindow;
+
         inline integer GetSSNIter(void) const { return totalSSN; };
         inline integer GetTCGIter(void) const { return totalTCG; };
         inline realdp GetLastError(void) const { return lastError; };
@@ -47,12 +54,11 @@ namespace ROPTLIB{
         realdp lastError;
         Vector FindDir(const Variable &x, const Vector &egf, realdp t,
             Vector *Dinitial, realdp innertol, integer *inneriter) const;
-        Vector ApplyBB(const Vector &y, const Variable &x,
-            const Problem *prob, const Vector &Blambda, const Vector &tmp11);
+        Vector ApplyBB(const Vector &y, const Variable &x, const Vector &Blambda);
         Vector tCG(const Variable &x, const Vector &egf, const Vector &v,
             realdp nv, const std::vector<integer> &id1,
             const std::vector<integer> &id2, const Vector &Blambda,
-            const Vector &tmp11, realdp t, realdp gx, integer *inner_it,
+            realdp t, realdp gx, integer *inner_it,
             RPNCGTCGStatus *status);
     };
 }; /* end of ROPTLIB namespace */

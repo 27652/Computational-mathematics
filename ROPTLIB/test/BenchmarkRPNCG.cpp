@@ -45,10 +45,15 @@ void saveMatrix(const char *name,const Vector &v) {
     }
 }
 template<class Solver>
+void setInitialProxStep(Solver &, realdp) {}
+template<>
+void setInitialProxStep(RPNCG &solver, realdp L) { solver.InitialProxStep = 1.0 / L; }
+template<class Solver>
 void benchmark(const char *name,const Vector &B,const Variable &X0,int repeat,std::ofstream &csv) {
     CountedStiefel domain(X0.Getrow(),X0.Getcol()); domain.ChooseParamsSet4();
     CountedSPCA prob(B,0.8,B.Getcol(),B.Getrow(),X0.Getcol()); prob.SetDomain(&domain);
     Solver solver(&prob,&X0);
+    setInitialProxStep(solver, prob.L);
     solver.Max_Iteration=1000; solver.Tolerance=1e-6;
     solver.Stop_Criterion=NSM_DIR_F; solver.Verbose=ITERRESULT; solver.OutputGap=100000;
     auto start=std::chrono::steady_clock::now();

@@ -1,6 +1,5 @@
 /* C++ translation of the MATLAB RPN-CG reference implementation. */
 #include "Solvers/RPNCG.h"
-#include "Problems/StieSPCA.h"
 #include <cmath>
 #include <algorithm>
 #include <limits>
@@ -86,6 +85,19 @@ namespace ROPTLIB{
         theta = 0.5;
         kappa = 0.1;
         Max_Inner_Iter = 0;
+        InitialProxStep = std::numeric_limits<realdp>::quiet_NaN();
+        SMlambda = 0.2;
+        SMnu = 0.99;
+        SMtol = 1e-11;
+        SMCGtol = 0.1;
+        SMeta1 = 0.2;
+        SMeta2 = 0.75;
+        SMgamma1 = 3.0;
+        SMgamma2 = 5.0;
+        SMbeta = 0.1;
+        SMmaxiter = 1000;
+        SMCGmaxiter = 30;
+        SMwindow = 5;
         max_innit = 0;
         totalSSN = totalTCG = 0;
         lastError = std::numeric_limits<realdp>::infinity();
@@ -102,8 +114,11 @@ namespace ROPTLIB{
         SolversNSM::SetProbX(prob, initialx);
         prob->SetUseGrad(true);
         prob->SetUseHess(true);
-        if (dynamic_cast<const Stiefel *>(Mani) == nullptr || Mani->GetIsIntrinsic())
-            throw std::invalid_argument("RPNCG requires extrinsic Stiefel coordinates");
+        if (Mani->GetIsIntrinsic())
+            throw std::invalid_argument("RPNCG requires extrinsic coordinates");
+        Vector zero = Mani->GetEMPTYEXTR(), curvature = Mani->GetEMPTYEXTR();
+        zero.SetToZeros();
+        Mani->WeingartenExtr(*initialx, zero, zero, &curvature);
     };
 
     void RPNCG::SetParams(PARAMSMAP params)
@@ -123,6 +138,19 @@ namespace ROPTLIB{
             else if (key == "theta") theta = value;
             else if (key == "kappa") kappa = value;
             else if (key == "Max_Inner_Iter") Max_Inner_Iter = static_cast<integer>(value);
+            else if (key == "InitialProxStep") InitialProxStep = value;
+            else if (key == "SMlambda") SMlambda = value;
+            else if (key == "SMnu") SMnu = value;
+            else if (key == "SMtol") SMtol = value;
+            else if (key == "SMCGtol") SMCGtol = value;
+            else if (key == "SMeta1") SMeta1 = value;
+            else if (key == "SMeta2") SMeta2 = value;
+            else if (key == "SMgamma1") SMgamma1 = value;
+            else if (key == "SMgamma2") SMgamma2 = value;
+            else if (key == "SMbeta") SMbeta = value;
+            else if (key == "SMmaxiter") SMmaxiter = static_cast<integer>(value);
+            else if (key == "SMCGmaxiter") SMCGmaxiter = static_cast<integer>(value);
+            else if (key == "SMwindow") SMwindow = static_cast<integer>(value);
         }
     };
 
@@ -132,10 +160,23 @@ namespace ROPTLIB{
         if (!(tau > 0 && gamma > 0 && vartheta > 0 && rho1 > 0 && rho1 < 1 &&
             rho2 > 0 && rho2 < 1 && w1 > 1 && w2 > 0 && w2 < 1 &&
             theta > 0 && kappa > 0 && kappa < 1 && Max_Inner_Iter >= 0 &&
+            std::isfinite(InitialProxStep) && InitialProxStep > 0 &&
+            std::isfinite(SMlambda) && SMlambda > 0 &&
+            std::isfinite(SMnu) && SMnu > 0 && SMnu < 1 &&
+            std::isfinite(SMtol) && SMtol > 0 &&
+            std::isfinite(SMCGtol) && SMCGtol > 0 &&
+            std::isfinite(SMeta1) && SMeta1 > 0 &&
+            std::isfinite(SMeta2) && SMeta2 >= SMeta1 &&
+            std::isfinite(SMgamma1) && SMgamma1 > 0 &&
+            std::isfinite(SMgamma2) && SMgamma2 > 0 &&
+            std::isfinite(SMbeta) && SMbeta > 0 &&
+            SMmaxiter > 0 && SMCGmaxiter > 0 && SMwindow > 0 &&
             Tolerance > 0 && Max_Iteration > 0 && OutputGap > 0))
         throw std::invalid_argument("Invalid RPNCG parameters");
         printf("RPNCG: tau:%g gamma:%g vartheta:%g rho1:%g rho2:%g w1:%g w2:%g theta:%g kappa:%g Max_Inner_Iter:%d\n",
             tau, gamma, vartheta, rho1, rho2, w1, w2, theta, kappa, Max_Inner_Iter);
+        printf("InitialProxStep:%g SMlambda:%g SMnu:%g SMtol:%g SMCGtol:%g SMmaxiter:%d SMCGmaxiter:%d SMwindow:%d\n",
+            InitialProxStep, SMlambda, SMnu, SMtol, SMCGtol, SMmaxiter, SMCGmaxiter, SMwindow);
     };
 
     realdp RPNCG::ProxResidual(const Variable &x, realdp t) const
@@ -152,6 +193,8 @@ namespace ROPTLIB{
 
     void RPNCG::Run(void)
     {
+        if (!std::isfinite(InitialProxStep) || InitialProxStep <= 0)
+            throw std::invalid_argument("RPNCG requires a positive finite InitialProxStep");
         SolversNSM::Run();
         nf = ng = nH = nR = nV = nVp = 0;
         totalSSN = totalTCG = lengthSeries = 0;
@@ -168,9 +211,7 @@ namespace ROPTLIB{
         Prob->EucGrad(x1, &egf);
         ng++;
 
-        realdp t = 1.0;
-        if (const StieSPCA *spca = dynamic_cast<const StieSPCA *>(Prob))
-            t = 1.0 / spca->L;
+        realdp t = InitialProxStep;
         realdp t0 = t;
 
         integer flag = 0;
@@ -188,7 +229,7 @@ namespace ROPTLIB{
         //inner tolence
         realdp innertol =
         std::max(static_cast<realdp>(1e-13),
-            std::min(static_cast<realdp>(1e-11),
+            std::min(SMtol,
             static_cast<realdp>(1e-3) * std::sqrt(Tolerance) * t * t));
 
         iter = 0;
@@ -262,11 +303,9 @@ namespace ROPTLIB{
             max_innit = static_cast<integer>(std::lround(1.2 * num1));
             if (Max_Inner_Iter > 0) max_innit = std::min(max_innit, Max_Inner_Iter);
 
-            const Vector tmp11 = x1.GetTranspose() * Blambda;
-
             // Solve the constrained quadratic subproblem; only active entries change.
             integer tcg_iter = 0;
-            Vector w = tCG(x1, egf, v, nv, id1, id2, Blambda, tmp11, t, g1,
+            Vector w = tCG(x1, egf, v, nv, id1, id2, Blambda, t, g1,
                 &tcg_iter, &status);
             totalTCG += tcg_iter;
             Vector u(v);
@@ -414,32 +453,13 @@ namespace ROPTLIB{
 
     }
 
-    // ApplyBB - computes the Hessian-vector product for the RPN-CG algorithm
-    // BB(y) = Hessian_term + quadratic_term + linear_term
-    // where Hessian_term comes from the optimization problem's Hessian
-    // quadratic_term comes from the low-rank matrix structure
-    // linear_term comes from the current iterate
-    Vector RPNCG::ApplyBB(const Vector &y,
-        const Variable &x,
-        const Problem *Prob,
-        const Vector &Blambda,
-        const Vector &tmp11)
-    { // define the class member declared in RPNCG.h
-        // MATLAB:
-        // tmp  = y' * Blambda;
-        // tmp1 = -2 * A' * (A * y);
-        // tmp2 = y * tmp11;
-        // tmp3 = x * ((tmp + tmp') / 2);
-        // out  = tmp1 + tmp2 + tmp3;
-        Vector tmp = y.GetTranspose()* Blambda;
-
-        Vector tmp1(y.Getrow(), y.Getcol()); // Hessian result has same shape as y
-        Prob->EucHessianEta(x, y, &tmp1); nH++;
-
-        Vector tmp2 = y * tmp11;
-        Vector tmp3 = x * ((tmp + tmp.GetTranspose()) * static_cast<realdp>(0.5)); // use non-mutating transpose
-
-        return tmp1 + tmp2 + tmp3;
+    // Blambda is already converted to the paper's sign convention in Run().
+    Vector RPNCG::ApplyBB(const Vector &y, const Variable &x, const Vector &Blambda)
+    {
+        Vector Hv = Mani->GetEMPTYEXTR(), Wv = Mani->GetEMPTYEXTR();
+        Prob->EucHessianEta(x, y, &Hv); nH++;
+        Mani->WeingartenExtr(x, y, Blambda, &Wv);
+        return Hv - Wv;
     }
 
     // FindDir - semi-smooth Newton-CG method for finding search direction
@@ -457,16 +477,10 @@ namespace ROPTLIB{
         if (t <= 0 || Dinitial == nullptr || inneriter == nullptr)
             throw std::invalid_argument("RPNCG::FindDir: invalid step size or output pointer");
 
-        const realdp lambda0 = static_cast<realdp>(0.2);
-        const realdp nu = static_cast<realdp>(0.99);
-        const realdp cg_tol = static_cast<realdp>(0.1);
-        const realdp eta1 = static_cast<realdp>(0.2);
-        const realdp eta2 = static_cast<realdp>(0.75);
-        const realdp gamma1 = static_cast<realdp>(3.0);
-        const realdp gamma2 = static_cast<realdp>(5.0);
-        const realdp beta = static_cast<realdp>(0.1);
-        const integer max_newton = 1000;
-        const integer max_cg = 30;
+        const realdp lambda0 = SMlambda, nu = SMnu, cg_tol = SMCGtol;
+        const realdp eta1 = SMeta1, eta2 = SMeta2;
+        const realdp gamma1 = SMgamma1, gamma2 = SMgamma2, beta = SMbeta;
+        const integer max_newton = SMmaxiter, max_cg = SMCGmaxiter;
 
         const Vector weight = MakeScalarWeight(static_cast<realdp>(1.0) / t);
         Vector z(*Dinitial);
@@ -496,7 +510,7 @@ namespace ROPTLIB{
         Vector acceptedDirection;
         Vector F = residual(B, acceptedDirection);
         realdp normF = F.Fnorm();
-        const integer q = 5; // nonmonotone window used in driver_rpncg.m
+        const integer q = SMwindow; // nonmonotone window used in driver_rpncg.m
         std::vector<realdp> recent(static_cast<size_t>(q), 0);
         recent[static_cast<size_t>(q - 1)] = normF;
         realdp regularization = lambda0;
@@ -612,7 +626,6 @@ namespace ROPTLIB{
         const std::vector<integer> &id1, // match RPNCG.h and Run()
         const std::vector<integer> &id2, // match RPNCG.h and Run()
         const Vector &Blambda,
-        const Vector &tmp11,
         realdp t,
         realdp gx,
         integer *inner_it,
@@ -635,7 +648,7 @@ namespace ROPTLIB{
         // model-decrease check, and avoid constructing a 0-by-d BLAS operand.
         if (id1_size == 0)
         {
-            const Vector z = ApplyBB(v, x, Prob, Blambda, tmp11);
+            const Vector z = ApplyBB(v, x, Blambda);
             const realdp tol1 = v.DotProduct(z) + tau * nv * nv;
 
             Variable xPlusV(x);
@@ -659,7 +672,7 @@ namespace ROPTLIB{
         Vector v_hat = GatherVector(v, id2);
 
         // z = BB(v)
-        Vector z = ApplyBB(v, x, Prob, Blambda, tmp11);
+        Vector z = ApplyBB(v, x, Blambda);
 
         // tau_nv_hat_2 = tau * sum(v_hat.^2)
         const realdp nv_hat = v_hat.Fnorm();
@@ -763,7 +776,7 @@ namespace ROPTLIB{
             }
 
             // ppp = BB(VV) - apply BB operator to trial direction
-            Vector ppp = ApplyBB(VV, x, Prob, Blambda, tmp11);
+            Vector ppp = ApplyBB(VV, x, Blambda);
 
             // p = ppp(id1) - restrict to id1 subspace
             const realdp *pppptr = ppp.ObtainReadData();

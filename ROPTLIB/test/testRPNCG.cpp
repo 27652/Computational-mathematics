@@ -50,6 +50,7 @@ void testRPNCGSPCA(void)
     Prob.SetDomain(&Domain);
 
     RPNCG solver(&Prob, &X0);
+    solver.InitialProxStep = 1.0 / Prob.L;
     solver.Max_Iteration = 1000;
     solver.Tolerance = 1e-6;
     solver.Verbose = ITERRESULT;

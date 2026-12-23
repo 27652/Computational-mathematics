@@ -1,5 +1,6 @@
 
 #include "Manifolds/Manifold.h"
+#include <stdexcept>
 
 /*Define the namespace*/
 namespace ROPTLIB{
@@ -7,6 +8,12 @@ namespace ROPTLIB{
 	Manifold::~Manifold(void)
 	{
 	};
+
+    Vector &Manifold::WeingartenExtr(const Variable &x, const Vector &eta,
+        const Vector &normal, Vector *result) const
+    {
+        throw std::logic_error("WeingartenExtr is not supported by this manifold");
+    };
 
 	realdp Manifold::Metric(const Variable &x, const Vector &etax, const Vector &xix) const
 	{

@@ -480,6 +480,19 @@ namespace ROPTLIB{
         return *result;
     };
 
+    Vector &Stiefel::WeingartenExtr(const Variable &x, const Vector &eta,
+        const Vector &normal, Vector *result) const
+    {
+        // Same ambient extension previously used by RPNCG::ApplyBB:
+        // -eta * (x^T normal) - x * sym(eta^T normal).
+        Vector tmp = eta.GetTranspose() * normal;
+        Vector tmp11 = x.GetTranspose() * normal;
+        Vector first = eta * tmp11;
+        Vector second = x * ((tmp + tmp.GetTranspose()) * static_cast<realdp>(0.5));
+        *result = -1.0 * (first + second);
+        return *result;
+    };
+
 	Variable &Stiefel::qfRetraction(const Variable &x, const Vector &etax, Variable *result) const
 	{
         Vector exetax(EMPTYEXTR);
