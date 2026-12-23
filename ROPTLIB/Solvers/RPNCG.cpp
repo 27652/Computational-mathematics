@@ -29,21 +29,6 @@ namespace ROPTLIB{
         return out;
     }
 
-    static Vector Symmetric(const Vector &a)
-    {
-        return (a + a.GetTranspose()) * static_cast<realdp>(0.5);
-    }
-
-    static Vector AstarOp(const Vector &lambda, const Variable &x)
-    {
-        return (x * Symmetric(lambda)) * static_cast<realdp>(-1.0);
-    }
-
-    static Vector Aop(const Vector &eta, const Variable &x, const Vector &xT)
-    {
-        return (eta.GetTranspose() * x + xT * eta) * static_cast<realdp>(-0.5);
-    }
-
     static Vector MakeScalarWeight(realdp value)
     {
         Vector weight(1);
@@ -156,7 +141,7 @@ namespace ROPTLIB{
     {
         Variable y(x);
         Prob->f(y); /* prepare the gradient cache */
-        Vector egf(y.Getrow(), y.Getcol()), D(y.Getcol(), y.Getcol());
+        Vector egf(y.Getrow(), y.Getcol()), D = Mani->GetEMPTYNORINTR();
         D.SetToZeros();
         Prob->EucGrad(y, &egf);
         integer inneriter = 0;
@@ -193,7 +178,7 @@ namespace ROPTLIB{
         const integer n = x1.Getrow();
         const integer r =x1.Getcol();
 
-        Vector Dinitial(r,r);
+        Vector Dinitial = Mani->GetEMPTYNORINTR();
         Dinitial.SetToZeros();
 
         realdp nv = 1;
@@ -249,7 +234,11 @@ namespace ROPTLIB{
             // nv = norm(v) - Frobenius norm of the search direction
             totalSSN += ssn_iter;
             nv = v.Fnorm();
-            const Vector Blambda = x1 * Dinitial;
+            // SSN uses native normal coordinates; the quadratic model uses
+            // the opposite (paper) sign for the normal multiplier.
+            Vector Blambda = Mani->GetEMPTYEXTR();
+            Mani->ObtainNorVerExtr(x1, Dinitial, &Blambda);
+            Blambda.ScalarTimesThis(-1.0);
             const Vector xPlusV = x1 + v;
 
             const realdp *xData = x1.ObtainReadData();
@@ -467,7 +456,6 @@ namespace ROPTLIB{
         if (t <= 0 || Dinitial == nullptr || inneriter == nullptr)
             throw std::invalid_argument("RPNCG::FindDir: invalid step size or output pointer");
 
-        const integer r = x.Getcol();
         const realdp lambda0 = static_cast<realdp>(0.2);
         const realdp nu = static_cast<realdp>(0.99);
         const realdp cg_tol = static_cast<realdp>(0.1);
@@ -480,18 +468,27 @@ namespace ROPTLIB{
         const integer max_cg = 30;
 
         const Vector weight = MakeScalarWeight(static_cast<realdp>(1.0) / t);
-        const Vector xT = x.GetTranspose();
         Vector z(*Dinitial);
         auto makeB = [&](const Vector &multiplier) -> Vector {
-            return x - t * (egf - AstarOp(multiplier, x));
+            Vector normal = Mani->GetEMPTYEXTR();
+            Mani->ObtainNorVerExtr(x, multiplier, &normal);
+            return x - t * (egf - normal);
         };
         /* Keep the proximal direction belonging to each candidate multiplier. */
         auto residual = [&](const Vector &B, Vector &direction) -> Vector {
             direction = ProxAt(B, weight, Prob) - x;
-            return Aop(direction, x, xT);
+            Vector F = Mani->GetEMPTYNORINTR();
+            Mani->ObtainNorVerIntr(x, direction, &F);
+            return F;
         };
         auto jacobian = [&](const Vector &B, const Vector &direction) -> Vector {
-            return t * Aop(JacobianAt(B, AstarOp(direction, x), weight, Prob), x, xT);
+            Vector normal = Mani->GetEMPTYEXTR();
+            Mani->ObtainNorVerExtr(x, direction, &normal);
+            Vector mapped = JacobianAt(B, normal, weight, Prob);
+            Vector result = Mani->GetEMPTYNORINTR();
+            Mani->ObtainNorVerIntr(x, mapped, &result);
+            result.ScalarTimesThis(t);
+            return result;
         };
 
         Vector B = makeB(z);
