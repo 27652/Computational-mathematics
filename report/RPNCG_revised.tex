@@ -65,19 +65,11 @@ aboveskip=7pt,belowskip=7pt}
 \code{RPNCG $\to$ Problem (StieSPCA)} & 借用目标、梯度、Hessian 作用和近端算子 \\
 \code{Problem $\to$ Manifold (Stiefel)} & 借用约束流形和回缩 \\
 \end{longtable}
-此处箭头对前三类表示继承，对后两行表示使用/关联，并非所有权转移。\code{RPNCG(prob,initialx)} 调用父类初始化，设置默认参数并复制初始迭代点；析构函数是默认实现。
-\subsection{成员函数与参数}
-RPNCG 的 C++ 实现包含 14 个类成员函数、
-9 个文件作用域辅助函数以及 5 个局部 Lambda 函数。
-成员函数主要负责求解器初始化、参数管理、
-外层迭代、近端方向求解、二阶方向修正及运行信息输出。
-辅助函数主要负责矩阵索引转换、子向量提取、
-约束算子计算、近端映射接口适配及约束矩阵构造。
-此外，在 \code{Run()}、\code{FindDir()} 和
-\code{tCG()} 中使用局部 Lambda 函数封装重复计算，
-从而减少代码冗余。
+表中第一行表示继承关系，后两行表示使用关系；优化问题和流形对象由调用者管理。
+\subsection{算法核心函数}
+核心函数覆盖近端方向计算、二阶修正和外层接受策略。
 \begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.29\linewidth}>{\raggedright\arraybackslash}p{0.67\linewidth}@{}}
-\caption{RPNCG 类成员函数}\\
+\caption{RPNCG 的算法核心函数}\\
 \toprule
 函数 & 实际作用 \\ \midrule
 \endfirsthead
@@ -89,91 +81,39 @@ RPNCG 的 C++ 实现包含 14 个类成员函数、
 \bottomrule
 \endlastfoot
 
-\code{tCG()} & 在活动坐标上作投影 CG 修正 $w$，返回状态码。 \\
-\code{UpdateData()}, \code{PrintInfo()}, \code{PrintFinalInfo()} & 前者当前为空；后两者直接调用非光滑求解器父类的打印函数。 \\
-\code{RPNCG()} & 构造函数，调用继承的 \code{Initialization()}，完成默认参数设置、优化问题绑定及初始迭代点设置。 \\
-\code{\textasciitilde RPNCG()} & 默认析构函数，负责对象生命周期结束时的资源清理。 \\
-\code{SetProbX()} & 调用父类的 \code{SetProbX()}，设置优化问题及初始迭代点，启用梯度和 Hessian计算，并检查流形是否为采用外在坐标表示的Stiefel 流形。 \\
-\code{SetDefaultParams()} & 调用 \code{SolversNSM::SetDefaultParams()}，并初始化 RPN-CG 的算法参数及运行状态。 \\
-\code{SetParams()} & 调用父类参数设置函数，并根据参数映射 \code{PARAMSMAP} 修改 RPN-CG 的算法参数。 \\
-\code{CheckParams()} & 调用父类参数检查函数，检查 RPN-CG 参数的合法性，输出参数信息，并在参数不合法时抛出异常。 \\
-\code{Run()} & 实现 RPN-CG 的外层迭代 ，包括目标函数及梯度计算、近端方向求解、活动集划分、二阶方向修正、步长调整、回缩、回溯线搜索、双步接受策略、停止条件判断及运行统计。\\
-\code{FindDir()} & 通过带正则化的半光滑 Newton--CG 方法求解乘子方程，返回切空间近端方向 $v$，同时更新乘子 \code{Dinitial} 和内部迭代次数。 \\
-\code{ApplyBB()} & 调用 \code{Prob->EucHessianEta()} 计算欧氏Hessian--向量积，并结合几何修正项计算二阶算子的作用，同时累计 Hessian--向量积的计算次数。 \\
-\code{tCG()} & 在活动坐标构成的子空间上，通过投影截断共轭梯度法求解受约束的二次优化子问题，返回二阶修正方向 $w$、内部迭代次数及退出状态。 \\
-\code{ProxResidual()} & 对给定迭代点及近端步长重新计算近端方向 $v$，返回固定步长下的近端残差 $\|v\|_F/t$，用于评价算法求解结果。 \\
-\code{UpdateData()} &保留父类提供的算法状态更新接口。由于 RPN-CG 不涉及拟牛顿矩阵更新，当前函数为空。 \\
-\code{PrintInfo()} & 调用 \code{SolversNSM::PrintInfo()}，复用非光滑优化求解器的迭代信息输出功能。 \\
-\code{PrintFinalInfo()} & 输出 RPN-CG 的最终运行信息，包括外层迭代次数、目标函数值、方向范数、停止误差、运行时间、主要计算次数、半光滑 Newton 迭代次数以及截断 CG 迭代次数。 \\
+\code{Run()} & 将 SSN 近端方向与活动集 tCG 修正组成搜索方向，按 tCG 状态调整近端步长，再执行回溯或双步接受策略。\\
+\code{FindDir()} & 采用非单调残差窗口、正则化 Newton--CG 和保护步；用原生法空间坐标更新热启动乘子，并缓存该乘子对应的原始近端方向。 \\
+\code{ApplyBB()} & 将欧氏 Hessian--向量积与当前 Stiefel 几何修正相加，直接计算 tCG 所需的二阶算子作用。 \\
+\code{tCG()} & 在活动坐标上作约束投影 CG，检查曲率和模型下降条件；返回修正 $w$、内部次数及决定步长/接受分支的状态。 \\
+\code{ProxResidual()} & 基准运行完成并保存计时与调用次数后，以固定步长重解近端子问题，返回 $\|v\|_F/t$，用于跨方法的后验诊断。 \\
 \end{longtable}
 
 
-\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.29\linewidth}>{\raggedright\arraybackslash}p{0.67\linewidth}@{}}
-\caption{文件作用域辅助函数}\\
-\toprule
-辅助函数 & 实际作用 \\ \midrule
-\endfirsthead
-\toprule
-辅助函数 & 实际作用 \\ \midrule
-\endhead
-\midrule
-\endfoot
-\bottomrule
-\endlastfoot
+\subsection{法空间算子与活动集投影}
+令 $q$ 为原生法空间坐标维数，$B_X:\mathbb R^q\to N_X\mathcal M$
+为 \code{ObtainNorVerExtr()}，其伴随由 \code{ObtainNorVerIntr()} 实现。
+用 $\ell$ 表示 SSN 乘子以区别于目标函数的惩罚参数 $\lambda$，则
+\begin{align*}
+Z(\ell)&=X-t\bigl(\nabla f(X)-B_X\ell\bigr), &
+v(\ell)&=\operatorname{prox}_{tg}\bigl(Z(\ell)\bigr)-X,\\
+F(\ell)&=B_X^\top v(\ell), &
+J_F(\ell)[d]&=t B_X^\top M_{Z(\ell)} B_Xd.
+\end{align*}
+其中近端映射和广义 Jacobian 作用 $M_Z$ 分别由
+\code{Problem::ProxW()}、\code{Problem::CalJW()} 提供，标量权重为 $1/t$。
+\code{FindDir()} 采用非单调 SSN 策略求解乘子方程；
+进入二阶模型时，通过 $B_\Lambda=-B_X\ell$ 统一法向量符号。
 
-\code{cmidx()} & 根据矩阵的行索引、列索引及总行数计算列主序线性索引，实现 MATLAB 与 C++ 矩阵索引方式的适配。 \\
-\code{GatherVector()} & 根据给定的线性索引集合，从原向量或矩阵中提取相应元素并构造子向量，用于活动坐标的提取。 \\
-\code{Symmetric()} & 计算给定方阵的对称部分，即$\operatorname{sym}(A)=(A+A^\top)/2$。 \\
-\code{AstarOp()} & 计算 Stiefel 流形切空间约束算子的伴随算子，即$\mathcal{A}_X^*(\Lambda)=-X\operatorname{sym}(\Lambda)$。 \\
-\code{Aop()} & 计算 Stiefel 流形的切空间约束算子，即$\mathcal{A}_X(\eta)=-\operatorname{sym}(X^\top\eta)$，并利用已计算的 $X^\top$ 减少重复转置运算。 \\
-\code{MakeScalarWeight()} &将标量权重转换为 ROPTLIB 的 \code{Vector}对象，用于适配加权近端映射及广义 Jacobian的计算接口。 \\
-\code{ProxAt()} &调用优化问题提供的 \code{Prob->ProxW()}，计算给定输入及权重对应的近端映射。 \\
-\code{JacobianAt()} &调用优化问题提供的 \code{Prob->CalJW()}，计算近端映射的广义 Jacobian 对给定方向的作用，避免显式构造完整的广义 Jacobian 矩阵。 \\
-\code{BuildBbar()} &根据当前迭代点及活动索引集合直接构造约束矩阵 $\bar{B}_X$，避免构造 MATLAB 实现中的三维基张量及完整重排矩阵，减少内存开销。 \\
-\end{longtable}
-\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.18\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}>{\raggedright\arraybackslash}p{0.5\linewidth}@{}}
-\caption{RPNCG 实现中的局部 Lambda 函数}
-    \label{tab:rpncg_lambda_functions} \\
-    \toprule
-    所属函数 & Lambda 函数 & 实际作用 \\
-    \midrule
-    \endfirsthead
-    \toprule
-    所属函数 & Lambda 函数 & 实际作用 \\
-    \midrule
-    \endhead
-    \bottomrule
-    \endfoot
-    \code{Run()} &
-    \code{evaluateTrial()} &
-    计算候选迭代点的光滑函数值和非光滑函数值，
-    更新复合目标函数值及函数计算次数。 \\
-    \code{FindDir()} &
-    \code{makeB()} &
-    根据当前乘子构造近端映射的输入矩阵
-    $B(\Lambda)
-    =X-t(\nabla f(X)-\mathcal{A}_X^*(\Lambda))$。 \\
-    \code{FindDir()} &
-    \code{residual()} &
-    计算近端方向
-    $v=\operatorname{prox}_{tg}(B)-X$，
-    并返回乘子方程残差 $\mathcal{A}_X(v)$。 \\
-    \code{FindDir()} &
-    \code{jacobian()} &
-    计算乘子方程的广义 Jacobian 对给定方向的作用，
-    用于半光滑 Newton 法内部的 CG 求解。 \\
-    \code{tCG()} &
-    \code{Px()} &
-    实现活动坐标上的投影算子
-    $P_X(\eta)
-    =\eta-\bar{B}_X
-    (\bar{B}_X^\top\bar{B}_X)^\dagger
-    \bar{B}_X^\top\eta$，
-    将给定方向投影至约束矩阵转置的零空间。 \\
-
-
-
-\end{longtable}
+\code{GatherVector()} 按列主序线性索引提取活动和非活动分量；
+\code{BuildBbar()} 依次将法空间坐标单位向量映射为 $B_Xe_j$，
+将映射结果的活动行存入 $\bar B_X=S_{\mathcal I_1}B_X$。
+\code{tCG()} 中的投影为
+\[
+P_{\mathcal I_1}(\eta)=\eta-\bar B_X
+(\bar B_X^\top\bar B_X)^\dagger\bar B_X^\top\eta.
+\]
+Gram 矩阵的伪逆保留 $10^{-8}$ 的奇异值截断阈值；
+$q=0$ 时采用恒等投影。
 
 
 \subsection{成员变量}
@@ -245,7 +185,7 @@ RPNCG 类的成员变量主要包括算法控制参数和运行状态变量。
     \code{integer} &
     $0$ &
     用户设置的截断 CG 额外迭代上限。
-    取零表示不额外限制动态计算的迭代上限。 \\
+    取零时采用按活动集大小计算的动态上限。 \\
     \midrule
     \multicolumn{4}{l}{\textbf{运行状态变量}} \\
     \midrule
@@ -270,138 +210,10 @@ RPNCG 类的成员变量主要包括算法控制参数和运行状态变量。
     保存最近一次外层迭代的停止误差，
     即 $\min(\|v\|_F,\|u\|_F)$。 \\
 \end{longtable}
-RPNCG 通过继承 \code{SolversNSM} 和 \code{Solvers}，
-复用 ROPTLIB 中已有的优化问题、通用控制参数、
-迭代数据及运行统计信息。
-这些成员变量无需在 RPNCG 中重复定义。
-\begin{longtable}{
-    >{\raggedright\arraybackslash}p{0.25\textwidth}
-    >{\raggedright\arraybackslash}p{0.22\textwidth}
-    >{\raggedright\arraybackslash}p{0.45\textwidth}}
-    \caption{RPNCG 从父类继承的主要成员变量}
-    \label{tab:rpncg_inherited_members} \\
-    \toprule
-    成员变量 & 类型 & 实际作用 \\
-    \midrule
-    \endfirsthead
-    \toprule
-    成员变量 & 类型 & 实际作用 \\
-    \midrule
-    \endhead
-    \bottomrule
-    \endfoot
-    \multicolumn{3}{l}{\textbf{优化问题及迭代数据}} \\
-    \midrule
-    \code{Prob} &
-    \code{const Problem} &
-    指向优化问题对象，用于计算目标函数、
-    梯度、Hessian--向量积、近端映射及广义 Jacobian。 \\
-    \code{Mani} &
-    \code{const Manifold} &
-    指向优化问题所对应的流形对象，
-    用于执行回缩等流形几何运算。 \\
-    \code{x1} &
-    \code{Variable} &
-    保存当前迭代点 $X_k$。 \\
-    \code{x2} &
-    \code{Variable} &
-    保存候选迭代点，接受后用于更新当前迭代点。 \\
-    \code{f1} &
-    \code{realdp} &
-    当前迭代点的复合目标函数值 $F(X_k)$。 \\
-    \code{f2} &
-    \code{realdp} &
-    候选迭代点的复合目标函数值。 \\
-    \code{ndir0} &
-    \code{realdp} &
-    初始近端方向范数。 \\
-    \code{ndir1} &
-    \code{realdp} &
-    当前近端方向范数 $\|v\|_F$。 \\
-    \midrule
-    \multicolumn{3}{l}{\textbf{算法控制参数}} \\
-    \midrule
-    \code{Tolerance} &
-    \code{realdp} &
-    控制外层迭代的收敛精度。 \\
-    \code{Max\_Iteration} &
-    \code{integer} &
-    最大外层迭代次数。 \\
-    \code{Min\_Iteration} &
-    \code{integer} &
-    最小外层迭代次数。 \\
-    \code{TimeBound} &
-    \code{realdp} &
-    算法允许的最大运行时间。 \\
-    \code{Stop\_Criterion} &
-    \code{StopCritNSM} &
-    非光滑求解器的停止准则类型。
-    当前 RPNCG 的外层迭代采用独立的误差停止逻辑。 \\
-    \code{StopPtr} &
-    函数指针 &
-    用户自定义的停止条件函数。 \\
-    \code{Verbose} &
-    枚举类型 &
-    控制算法运行信息的输出级别。 \\
-    \code{OutputGap} &
-    \code{integer} &
-    控制迭代信息的输出间隔。 \\
-    \code{SolverName} &
-    \code{std::string} &
-    保存当前求解器名称，即 RPNCG。 \\
-    \midrule
-    \multicolumn{3}{l}{\textbf{计算次数及运行统计}} \\
-    \midrule
-    \code{iter} &
-    \code{integer} &
-    当前外层迭代次数。 \\
-    \code{nf} &
-    \code{integer} &
-    完整复合目标函数 $F=f+g$ 的计算次数。 \\
-    \code{ng} &
-    \code{integer} &
-    欧氏梯度的计算次数。 \\
-    \code{nH} &
-    \code{integer} &
-    Hessian--向量积的计算次数。 \\
-    \code{nR} &
-    \code{integer} &
-    流形回缩操作的计算次数。 \\
-    \code{nV} &
-    \code{integer} &
-    父类提供的向量传输计算计数器，
-    当前 RPNCG 中初始化为零。 \\
-    \code{nVp} &
-    \code{integer} &
-    父类提供的附加向量传输计数器，
-    当前 RPNCG 中初始化为零。 \\
-    \code{starttime} &
-    计时类型 &
-    保存算法开始运行时的计时信息。 \\
-    \code{ComTime} &
-    \code{realdp} &
-    保存算法的总运行时间。 \\
-    \midrule
-    \multicolumn{3}{l}{\textbf{历史记录}} \\
-    \midrule
-    \code{funSeries} &
-    \code{Vector} &
-    保存外层迭代过程中的目标函数值序列。 \\
-    \code{timeSeries} &
-    \code{Vector} &
-    保存外层迭代过程中的累计运行时间序列。 \\
-    \code{dirSeries} &
-    \code{Vector} &
-    保存外层迭代过程中的近端方向范数序列。 \\
-    \code{lengthSeries} &
-    \code{integer} &
-    保存历史记录中有效数据的长度。 \\
-    \code{dir1} &
-    \code{Vector} &
-    非光滑求解器父类提供的方向向量。
-    当前 RPNCG 主要使用局部变量 $v$、$w$ 和 $u$
-    进行搜索方向计算。 \\
-\end{longtable}
+通用迭代点、函数值、停止控制及计时/计数由父类提供。
+其中 \code{Prob} 提供问题算子，\code{Mani} 提供法空间映射与回缩；
+RPNCG 按 $\min(\|v\|_F,\|u\|_F)$ 计算自身的停止误差，
+结合迭代次数、运行时间和用户停止回调控制外层迭代。
 \subsection{主要局部变量}
 除类成员变量外，RPNCG 在外层迭代及内部子问题
 求解过程中使用局部变量保存临时计算结果。
@@ -430,8 +242,8 @@ RPNCG 通过继承 \code{SolversNSM} 和 \code{Solvers}，
     当前近端步长及初始近端步长。 \\
     \code{g1}, \code{g2} &
     \code{realdp} &
-    当前迭代点及候选迭代点的非光滑函数值，
-    用于避免重复计算。 \\
+    缓存当前迭代点及候选迭代点的非光滑函数值，
+    供函数差值计算和试探点评估复用。 \\
     \code{egf} &
     \code{Vector} &
     当前迭代点的欧氏梯度。 \\
@@ -440,10 +252,10 @@ RPNCG 通过继承 \code{SolversNSM} 和 \code{Solvers}，
     候选迭代点的欧氏梯度。 \\
     \code{Dinitial} &
     \code{Vector} &
-    乘子矩阵，用于半光滑 Newton 法的热启动。 \\
+    原生法空间坐标向量，用于半光滑 Newton 法的热启动。 \\
     \code{v} &
     \code{Vector} &
-    切空间近端方向。 \\
+    SSN 返回的原始近端方向，保留近端解的零元素结构。 \\
     \code{w} &
     \code{Vector} &
     截断 CG 计算得到的二阶修正方向。 \\
@@ -461,14 +273,14 @@ RPNCG 通过继承 \code{SolversNSM} 和 \code{Solvers}，
     两个索引集合中的元素数量。 \\
     \code{Blambda} &
     \code{Vector} &
-    二阶算子计算中的辅助矩阵 $X\Lambda$。 \\
+    二阶模型中的法向量 $-B_X\ell$；进入二阶模型时完成符号转换。 \\
     \code{tmp11} &
     \code{Vector} &
-    保存 $X^\top B_\Lambda$，
-    避免在内部迭代中重复计算。 \\
+    缓存 $X^\top B_\Lambda$，
+    供 tCG 内部的几何修正计算复用。 \\
     \code{innertol} &
     \code{realdp} &
-    半光滑 Newton 方程的内部求解精度。 \\
+    半光滑 Newton 方程的平方残差容差，即 $\|F\|^2\le\code{innertol}$。 \\
     \code{status} &
     \code{RPNCGTCGStatus} &
     截断 CG 的退出状态，用于选择后续更新策略。 \\
@@ -517,8 +329,8 @@ RPNCG 通过继承 \code{SolversNSM} 和 \code{Solvers}，
     内部 CG 的残差向量及搜索方向。 \\
     \code{acceptedDirection} &
     \code{Vector} &
-    保存当前接受乘子对应的近端方向，
-    避免返回结果时重复计算近端映射。 \\
+    缓存当前接受乘子对应的近端方向，
+    作为 \code{FindDir()} 的返回结果。 \\
     \code{recent} &
     \code{std::vector<realdp>} &
     保存最近的残差范数，用于非单调接受策略。 \\
@@ -578,11 +390,11 @@ RPNCG 以 \code{Run()} 为主控函数，通过调用
 具体运行流程如下：
 \begin{enumerate}
     \item \textbf{初始化：}
-    设置算法参数、初始迭代点、近端步长及乘子矩阵，
+    设置算法参数、初始迭代点、近端步长及法空间坐标乘子，
     计算初始目标函数值和欧氏梯度，并初始化运行统计信息。
     \item \textbf{近端方向计算：}
     调用 \code{FindDir()}，采用带正则化的半光滑
-    Newton--CG 方法求解切空间近端子问题，
+    Newton--CG 方法求解近端子问题，
     得到近端方向 $v$，并保存乘子作为下一次迭代的初始值。
     \item \textbf{活动集合识别：}
     根据当前迭代点 $X$ 和近端方向 $v$，划分索引集合
@@ -615,8 +427,7 @@ RPNCG 以 \code{Run()} 为主控函数，通过调用
         \mathrm{err}=\min\{\|v\|_F,\|u\|_F\}
     \]
     和迭代次数、运行时间等条件判断是否停止。
-    算法结束后调用 \code{PrintFinalInfo()}
-    输出最终求解结果及运行统计信息。
+    算法结束后输出最终目标值、停止误差及累计迭代统计。
 \end{enumerate}
 \begin{longtable}{
     >{\raggedright\arraybackslash}p{0.38\textwidth}
@@ -634,22 +445,21 @@ RPNCG 以 \code{Run()} 为主控函数，通过调用
     \endhead
     \bottomrule
     \endfoot
-    \code{RPNCG\_MAXITER} &
+\code{RPNCG\_MAXITER} &
     $-1$ &
-    达到最大内部迭代次数。 \\
+    达到内部迭代上限时返回当前修正；空活动集通过模型下降与曲率检查后也返回此状态。 \\
     \code{RPNCG\_EARLY1} &
     $0$ &
-    初始二次模型下降条件不满足。 \\
+    触发初始二次模型下降保护，采用当前近端方向。 \\
     \code{RPNCG\_EARLY2} &
     $1$ &
-    初始曲率条件不满足或活动集合为空。 \\
+    触发初始曲率保护；活动集为空时依次执行模型下降与曲率检查。 \\
     \code{RPNCG\_NEGATIVE\_CURVATURE} &
     $2$ &
-    CG 搜索方向的曲率不满足算法要求。 \\
+    触发 CG 搜索方向的曲率截断，返回当前修正。 \\
     \code{RPNCG\_EARLY3} &
     $3$ &
-    当前修正方向不满足二次模型能量条件，
-    恢复上一次修正方向。 \\
+    触发二次模型能量保护，恢复上一次修正方向。 \\
     \code{RPNCG\_LINEAR} &
     $4$ &
     满足由 $\kappa$ 控制的残差停止条件。 \\
@@ -658,70 +468,69 @@ RPNCG 以 \code{Run()} 为主控函数，通过调用
     满足由 $\|r_0\|^\theta$ 控制的
     自适应残差停止条件。 \\
 \end{longtable}
-\section{内存管理}
-RPNCG 复用 ROPTLIB 已有的内存管理机制，
-使用 \code{Variable} 和 \code{Vector} 管理迭代点、
-方向向量及矩阵数据，使用 \code{std::vector}
-管理动态索引集合，不直接使用 \code{new} 和
-\code{delete} 进行内存分配和释放。
-具体的内存管理及优化措施如下：
+\section{内存与计算组织}
+RPNCG 通过 ROPTLIB 的 \code{Variable} 和 \code{Vector}
+自动管理迭代点、方向向量及矩阵数据，
+通过 \code{std::vector} 管理动态索引集合。
+具体实现如下：
 \begin{enumerate}
     \item \textbf{对象生命周期管理。}
-    \code{Prob} 和 \code{Mani} 为非拥有型指针，
-    相应对象由外部负责管理。局部矩阵、向量及索引容器
-    由各自的数据类型自动管理资源， 采用默认析构函数。
+    外部代码创建并管理 \code{Prob} 和 \code{Mani} 所指向的问题与流形对象，
+    求解器在运行期间借用这些对象。
+    局部矩阵、向量及索引容器由各自的数据类型自动管理资源。
     \item \textbf{数据共享与访问。}
     利用 ROPTLIB 的数据共享及写时复制机制，
     通过 \code{ObtainReadData()}、
     \code{ObtainWriteEntireData()} 和
     \code{ObtainWritePartialData()}
-    实现底层数据的读取和修改，减少不必要的数据复制。
+    实现底层数据的读取、修改与存储共享。
     \item \textbf{工作空间复用。}
     使用 \code{reserve()} 为活动索引集合预留容量，
     并将截断 CG 中的 \code{VV}、\code{p} 和
     \code{d\_vec} 等工作空间提前分配至循环之外，
     减少重复内存分配及初始化开销。
-\item \textbf{避免显式构造完整矩阵。}
-在
-\code{ApplyBB()} 函数，通过
+\item \textbf{算子作用与活动行存储。}
+\code{ApplyBB()} 通过
 \begin{lstlisting}
 Vector tmp1(y.Getrow(), y.Getcol());
 Prob->EucHessianEta(x, y, &tmp1);
 \end{lstlisting}
 直接计算 $\nabla^2 f(X)[Y]$。
-对于变量 $X\in\mathbb{R}^{n\times r}$，
-无需显式构造规模为 $nr\times nr$ 的 Hessian 矩阵，
-从而避免 $O(n^2r^2)$ 的完整 Hessian 存储开销。
-同时，通过 \code{BuildBbar()} 直接构造活动集合
+对于变量 $X\in\mathbb{R}^{n\times p}$，
+以同尺寸的结果向量保存二阶作用，实现 Hessian--向量积的按需计算。
+同时，通过 \code{BuildBbar()} 利用流形法空间基构造活动集合
 对应的约束矩阵。设活动集合大小为
-$k=|\mathcal{I}_1|$，且 $d=r(r+1)/2$，
-则只需构造规模为 $k\times d$ 的矩阵
+$k=|\mathcal{I}_1|$，法空间维数为 $q$（Stiefel 情形 $q=p(p+1)/2$），
+则构造规模为 $k\times q$ 的矩阵
 $\bar{B}_X$：
 \begin{lstlisting}
-Vector Bbar(id1_size, d);
-Bbar.SetToZeros();
+Vector ei = manifold->GetEMPTYNORINTR();
+Vector Bbar(id1_size, ei.Getlength());
+Vector Bi = manifold->GetEMPTYEXTR();
+for (integer basis = 0; basis < ei.Getlength(); ++basis) {
+    ei.SetToZeros();
+    ei.ObtainWritePartialData()[basis] = 1.0;
+    manifold->ObtainNorVerExtr(x, ei, &Bi);
+    // Copy Bi(id1) into column basis of Bbar.
+}
 \end{lstlisting}
-而无需先构造规模为 $nr\times d$ 的完整约束矩阵，
-再提取活动坐标对应的行，从而减少中间矩阵的存储开销。
+上述循环每次复用一个 $n\times p$ 的环境空间基向量，
+将其活动行写入 $\bar B_X$，活动集基矩阵的存储量为 $O(kq)$。
+活动集为空时依次按模型下降与曲率条件确定 tCG 状态；
+法空间维数为零时，活动集投影取恒等算子。
 
-\item \textbf{减少临时对象和重复计算。}
+\item \textbf{缓存与工作空间复用。}
 在 \code{tCG()} 中：
 \begin{lstlisting}
 const Vector BbarT = Bbar.GetTranspose();
 \end{lstlisting}
-后续计算投影算子时直接使用 \code{BbarT}，
-避免在每次投影计算中重复进行矩阵转置。
+后续投影计算复用缓存的 \code{BbarT}。
 对于当前迭代点的非光滑函数值 $g(X)$，
 在外层迭代中计算并保存，将其作为参数传递给
-\code{tCG()}，使内部迭代中的函数差值由
-\begin{lstlisting}
-Prob->g(xPlusD) - Prob->g(x);
-\end{lstlisting}
-修改为
+\code{tCG()}，内部迭代据此计算函数差值：
 \begin{lstlisting}
 Prob->g(xPlusD) - gx;
 \end{lstlisting}
-从而避免重复计算固定迭代点的非光滑函数值。
 在搜索方向组装过程中，直接复制近端方向，
 并修改活动集合对应的坐标：
 \begin{lstlisting}
@@ -737,8 +546,7 @@ for (integer i = 0; i < num1; ++i)
     \qquad
     u_{\mathcal{I}_2}=v_{\mathcal{I}_2},
 \]
-避免重新提取两个子向量并组装完整的搜索方向，
-减少部分临时矩阵的构造和数据复制。
+该实现通过在近端方向副本上原位更新活动分量，完成完整搜索方向的组装。
 \end{enumerate}
 
 
@@ -747,43 +555,110 @@ for (integer i = 0; i < num1; ++i)
 
 
 \clearpage
-\section{测试记录与对比边界}
-\subsection{现有 C++ 用例}
-入口 \code{test/mainRPNCG.cpp} 使用随机种子 $2$；\code{test/testRPNCG.cpp} 取 $(n,m,p)=(800,50,5)$、$\lambda=0.8$，对高斯矩阵每列去均值并归一化，再随机生成 Stiefel 初值。设置 $\code{Max\_Iteration}=1000$、$\code{Tolerance}=10^{-6}$、\code{Verbose=ITERRESULT}，运行一次 \code{solver.Run()}。对仓库已有 \code{build/bin/testRPNCG} 可执行文件的一次实际运行记录如下（程序逐步打印计时，因此仅作单次样例，非稳定基准）：
-\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.17\linewidth}>{\raggedright\arraybackslash}p{0.09\linewidth}>{\raggedright\arraybackslash}p{0.155\linewidth}>{\raggedright\arraybackslash}p{0.135\linewidth}>{\raggedright\arraybackslash}p{0.15\linewidth}>{\raggedright\arraybackslash}p{0.15\linewidth}@{}}
-\caption{C++ RPN--CG 单次测试结果}\\
-\toprule
-方法 & 外层步数 & 最后输出的 $F$ & 程序内用时 (s) & 最后 $n_v$ & 最后 $n_u$ \\ \midrule
-\endfirsthead
-\toprule
-方法 & 外层步数 & 最后输出的 $F$ & 程序内用时 (s) & 最后 $n_v$ & 最后 $n_u$ \\ \midrule
-\endhead
-\midrule
-\endfoot
-\bottomrule
-\endlastfoot
+\section{实验设置、结果与分析}
+\subsection{输入、环境及数据来源}
+当前 C++ 基准由 WSL 中的 \code{ROPTLIB/benchmark.sh} 编译并运行
+\code{test/BenchmarkRPNCG.cpp}，随机种子为 $2$。
+配置为 $(m,n,p)=(50,800,5)$、$\lambda=0.8$，高斯数据逐列去均值并归一化，
+容忍度为 $10^{-6}$，最大迭代次数为 $1000$，采用 polar 回缩。
+C++ 导出的 $B,X_0$ 与 MATLAB 本机记录采用的 CSV 数据
+读入后逐元素相同，两端共享同一组数值输入。
+本节采用 2026 年 12 月 23 日的 C++ 基准记录与
+2026 年 12 月 21 日的 MATLAB 本机记录。
 
-RPN--CG (已有 C++ 二进制) & 147 & $-3.850512\times10^{1}$ & $0.558956$ & $8.693090\times10^{-8}$ & $1.513399\times10^{-6}$ \\
-\end{longtable}
-末次 $\min(n_v,n_u)<10^{-6}$，故按源码循环判据退出；这是\emph{现有二进制}的观察值，未验证其编译内容是否与当前源码完全一致。日志未给出 \code{nf/ng/nR} 的最终总数，也没有可靠的 Hessian/近端调用次数，故这些数值暂记为\textbf{未记录}，而非由迭代次数推断。
-\subsection{同口径比较所需补测}
-\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.27\linewidth}>{\raggedright\arraybackslash}p{0.15\linewidth}>{\raggedright\arraybackslash}p{0.21\linewidth}>{\raggedright\arraybackslash}p{0.29\linewidth}@{}}
-\caption{同口径比较及补测情况}\\
-\toprule
-比较对象 & 时间 (s) & 主要计算次数 & 效果/可比性 \\ \midrule
-\endfirsthead
-\toprule
-比较对象 & 时间 (s) & 主要计算次数 & 效果/可比性 \\ \midrule
-\endhead
-\midrule
-\endfoot
-\bottomrule
-\endlastfoot
+C++ 在 WSL Kali 下以 \code{g++ -O2} 和系统 BLAS/LAPACK 构建，
+\code{OPENBLAS\_NUM\_THREADS=1}、\code{OMP\_NUM\_THREADS=1}。
+MATLAB 记录来自 Windows R2024b、单线程 MKL。
+三种方法各运行三次，同一方法的迭代数、目标值、残差、可行性、稀疏率和调用次数
+在三次重复中保持一致。
+输入生成与问题构造在求解计时前完成，后验诊断在计时及计数快照后执行；
+C++ 墙钟计时覆盖求解器调用及算法输出。
+各方法按自身停止逻辑运行，共同的固定步长近端残差用于统一定义的后验诊断。
+以求解器返回的原始迭代点计算如下指标：
+\[
+ r_{\mathrm{prox}}=\frac{\|v_{t_0}(X)\|_F}{t_0},\quad
+ t_0=1/L,\qquad
+ r_{\mathrm{feas}}=\|X^\top X-I_p\|_F,\qquad
+ s=\frac{\#\{(i,j):|X_{ij}|<10^{-5}\}}{np}.
+\]
+调用次数表中的 $f,g$ 分别表示光滑与非光滑函数的实际调用，
+求解器最终日志中的 \code{nf} 则记录复合目标试算次数；
+Hessian 与广义 Jacobian 列记录相应算子在向量上的作用次数。
 
-C++ RPN--CG（上述用例） & $0.558956$（单次） & 外层 $147$；\code{nf/ng/nR} 未记录 & $F\approx-38.50512$ \\
-C++ 一阶方法（如 \code{IARPG/IRPG}） & 未取得 & 未取得 & 未在同一数据和初值下运行 \\
-Matlab 二阶 RPN--CG & 未取得 & 未取得 & 仓库中未找到对应的 Matlab RPN--CG 驱动程序/结果 \\
-\end{longtable}
-仓库 \code{test/TestStieSPCA.cpp} 中虽有 \code{IARPG} 测试，但默认 $(n,m,p)=(1000,20,5)$、$\lambda=2$，与本用例不同，不能直接做效率比；\code{Matlab/ForCpp/CTestStieSPCA.m} 配置的是一阶方法（$n=1000,p=17$ 等），不是所要求的 Matlab 二阶基线。当前会话尝试启动 Matlab 获取版本信息时未在 8 秒内返回，因此没有可验证的 Matlab 二阶运行值。
-为完成 \code{req.txt} 的两项对比，应固定\emph{同一个} $B$ 和 $X_0$（将输入数据及初值在两端共享），统一 $\lambda$、回缩、精度、最大迭代数和停止判据，并在相同硬件/线程数下分别多次计时（报告中位数）。至少记录最终目标值、$\min(n_v,n_u)$ 或共同定义的残差、外层次数、总耗时、目标/梯度/回缩次数，以及 Hessian--向量积、近端映射、Newton 和 CG 的实际总调用次数。对 Matlab 需先取得相应二阶代码及可运行环境；对 C++ 需先在同一测试入口运行一阶求解器。若仅允许修改 TeX，这些测试入口和计数埋点不能在本次工作中补写；故不作无依据的速度优劣结论。
+\subsection{一阶与二阶、C++ 与 MATLAB 对比}
+\begin{table}[htbp]
+\centering\small
+\caption{匹配输入上的三方法结果及三次独立计时}
+\label{tab:spca_results}
+\begin{tabular}{lrrr}\toprule
+指标 & C++ IRPG & C++ RPN--CG & MATLAB RPN--CG\\\midrule
+方法阶数 & 一阶 & 二阶 & 二阶\\
+外层迭代次数 & 552 & 172 & 172\\
+第 1 次耗时（秒） & 0.244605 & 0.191226 & 0.395395\\
+第 2 次耗时（秒） & 0.228330 & 0.199536 & 0.214800\\
+第 3 次耗时（秒） & 0.226749 & 0.192063 & 0.269773\\
+时间中位数（秒） & 0.228330 & 0.192063 & 0.269773\\
+目标值（约） & $-38.814831802778$ & $-38.814831798422$ & $-38.814831798423$\\
+固定步长近端残差 & $1.2044851\times10^{-6}$ & $1.8600327\times10^{-8}$ & $1.8600339\times10^{-8}$\\
+可行性 $\|X^\top X-I\|_F$ & $1.87\times10^{-15}$ & $2.46\times10^{-15}$ & $2.36\times10^{-15}$\\
+稀疏率 & 0.471 & 0.471 & 0.471\\\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[htbp]
+\centering\small
+\caption{每次求解的主要算子调用次数（三次重复均相同）}
+\label{tab:spca_counts}
+\begin{tabular}{lrrr}\toprule
+实际调用次数 & C++ IRPG & C++ RPN--CG & MATLAB RPN--CG\\\midrule
+$f$ & 815 & 189 & 189\\
+$g$ & 815 & 821 & 821\\
+欧氏梯度 & 562 & 173 & 173\\
+Hessian--向量积 & 0 & 632 & 632\\
+近端映射 & 1014 & 558 & 730\\
+近端广义 Jacobian & 4127 & 1473 & 1473\\
+回缩 & 814 & 188 & 188\\\bottomrule
+\end{tabular}
+\end{table}
+\clearpage
+\subsection{结果解读}
+C++ RPN--CG 的最终停止误差为 $7.130\times10^{-7}$，
+累计 SSN 迭代为 $386$，累计 tCG 迭代为 $460$。
+与 MATLAB 本机记录的精确目标值分别为
+$-38.814831798422489$ 和 $-38.814831798422503$，
+绝对差约 $1.42\times10^{-14}$。
+外层迭代数以及 $f,g,\nabla f,H,J,R$ 的总调用数一致；
+近端调用相差 $172$ 次，恰为每轮一次：MATLAB 计数驱动在
+\code{finddir()} 返回前额外执行一次近端映射，而 C++ 返回缓存的
+\code{acceptedDirection}，实现近端方向复用。
+该调用路径与两端的近端映射总计数差相对应。
+在相同 WSL 构建中，RPN--CG 相比 IRPG 少 $380$ 次外层迭代
+（约 $68.8\%$），本组耗时中位数低约 $15.9\%$；
+最终目标值相差约 $4.36\times10^{-9}$，稀疏率均为 $47.1\%$。
+RPN--CG 的固定步长近端残差约为 $1.86\times10^{-8}$，
+IRPG 则约为 $1.20\times10^{-6}$，两者正交约束误差均在 $10^{-15}$ 量级。
+在本例各自的停止条件下，RPN--CG 以较少的外层迭代取得更小的后验残差。
+二阶修正累计执行 $632$ 次 Hessian--向量积；
+耗时统计反映近端求解、二阶修正、回缩和线搜索的整体运行成本。
+IRPG 三次运行均产生最小步长警告并正常结束。
+
+\subsection{实现特点与实验范围}
+当前实现通过流形法空间接口组织 SSN 残差、广义 Jacobian 作用及活动集基构造，
+并通过缓存近端方向保持近端解的零元素结构。
+空活动集依次执行模型下降与曲率检查，按检查结果返回
+\code{EARLY1}、\code{EARLY2} 或 \code{MAXITER}；
+零维法空间采用恒等投影。
+当前求解路径面向采用外在坐标的 Stiefel/SPCA 问题，
+二阶模型使用 Stiefel 曲率修正，初始步长由 SPCA 的 $L=2\|B\|_2^2$ 确定。
+
+本组匹配输入的 SPCA 实验得到 C++/MATLAB 二阶方法相同的外层迭代数，
+以及接近机器精度的目标值差，为两端在该输入上的数值一致性提供证据。
+两种 C++ 方法采用同一 WSL 构建，MATLAB 采用 Windows/MKL 运行环境。
+耗时结果作为各自运行环境和停止条件下三次样本的描述统计；
+实验结论对应本节给定的数据、初值及求解配置。
+
+当前 C++ 原始数据为 \code{ROPTLIB/benchmark-build/cpp\_results.csv}；
+MATLAB 本机记录为
+\path{report/results/2026-12-21-local/matlab_results_local.csv}。
+复现 C++ 时，在 WSL 的 \code{ROPTLIB} 目录执行
+\code{bash benchmark.sh}；脚本必须使用 LF 换行。
 \end{document}
