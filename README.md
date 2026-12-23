@@ -6,9 +6,9 @@ C++ implementation of the [Riemannian Proximal Newton-CG method](https://arxiv.o
 
 - `ROPTLIB/`: C++ library, including `Solvers/RPNCG.cpp` and the test entry points in `test/mainRPNCG.cpp` and `test/testRPNCG.cpp`.
 - `RPN-CG/`: upstream MATLAB reference implementation (Git submodule), with SPCA and CM experiments.
-- `ROPTLIB/RPNCG - latex/`: implementation notes, requirements, and LaTeX report.
+- `report/`: implementation notes, requirements, and LaTeX report.
 - `paper/`: reference paper.
-- `com.md`: detailed completion assessment and remaining validation work.
+- `matlab/`:matlab implement.
 
 ## Brief roadmap
 
