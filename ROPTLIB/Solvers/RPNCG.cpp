@@ -51,8 +51,9 @@ namespace ROPTLIB{
         return result;
     }
 
-    // directly builds MATLAB Bbar = reshape(x * tmpp, n*m, d)(id1, :).
-    static Vector BuildBbar(const Variable &x, const std::vector<integer> &id1);
+    // Restrict the manifold's normal-space basis to the active entries.
+    static Vector BuildBbar(const Manifold *manifold, const Variable &x,
+        const std::vector<integer> &id1);
 
     RPNCG::~RPNCG() = default;
 
@@ -699,25 +700,29 @@ namespace ROPTLIB{
             return result;
         }
 
-        // Build Bbar = Bvtmp(id1, :)
-        Vector Bbar = BuildBbar(x, id1);
+        const integer normalDim = Mani->GetEMPTYNORINTR().Getlength();
+        Vector Bbar, BbarT, Dinv;
+        if (normalDim > 0)
+        {
+            Bbar = BuildBbar(Mani, x, id1);
+            BbarT = Bbar.GetTranspose();
+            Vector D = BbarT * Bbar;
 
-        // D = Bbar' * Bbar
-        const Vector BbarT = Bbar.GetTranspose();
-        Vector D = BbarT * Bbar;
-
-        // Dinv = pinv(D)
-        D.SVDDecom();
-        Vector invS = D.Field("_S");
-        realdp *inv = invS.ObtainWritePartialData();
-        for (integer k = 0; k < invS.Getlength(); ++k)
-            inv[k] = inv[k] < 1e-8 ? 0 : 1 / inv[k];
-        Vector Dinv = D.Field("_Vt").GetTranspose() *
-        invS.GetDiagTimesM(D.Field("_U").GetTranspose());
+            // Dinv = pinv(D); keep the existing singular-value threshold.
+            D.SVDDecom();
+            Vector invS = D.Field("_S");
+            realdp *inv = invS.ObtainWritePartialData();
+            for (integer k = 0; k < invS.Getlength(); ++k)
+                inv[k] = inv[k] < 1e-8 ? 0 : 1 / inv[k];
+            Dinv = D.Field("_Vt").GetTranspose() *
+                invS.GetDiagTimesM(D.Field("_U").GetTranspose());
+        }
 
         // Projection function P_x(eta) = eta - Bbar * (Dinv * (Bbar' * eta))
         // projects eta onto the null space of Bbar
         auto Px = [&](const Vector &eta) -> Vector {
+            if (normalDim == 0)
+                return eta;
             Vector Bt_eta = BbarT * eta;
             Vector Dinv_Bt_eta = Dinv * Bt_eta;
             Vector B_Dinv_Bt_eta = Bbar * Dinv_Bt_eta;
@@ -857,72 +862,24 @@ namespace ROPTLIB{
         return w;  // converged solution from CG
     }
 
-    static Vector BuildBbar(const Variable &x,
+    static Vector BuildBbar(const Manifold *manifold, const Variable &x,
         const std::vector<integer> &id1)
-    { // implementation of MATLAB tmpp/Bvtmp/Bbar block without explicitly forming 3D tmpp
-        const integer n = x.Getrow();
-        const integer m = x.Getcol();
+    {
         const integer id1_size = static_cast<integer>(id1.size());
-        const integer d = m * (m + 1) / 2;
+        Vector ei = manifold->GetEMPTYNORINTR();
+        const integer normalDim = ei.Getlength();
+        Vector Bbar(id1_size, normalDim);
+        realdp *bptr = Bbar.ObtainWriteEntireData();
+        Vector Bi = manifold->GetEMPTYEXTR();
 
-        const realdp invsqrt2 = 1.0 / std::sqrt(2.0);
-
-        Vector Bbar(id1_size, d);
-        Bbar.SetToZeros();
-
-        const realdp *xptr = x.ObtainReadData();
-        realdp *bptr = Bbar.ObtainWritePartialData();
-
-        integer basis = 0;
-
-        // Diagonal symmetric basis:
-        // S_i has S(i,i) = 1
-        for (integer i = 0; i < m; ++i)
+        for (integer basis = 0; basis < normalDim; ++basis)
         {
+            ei.SetToZeros();
+            ei.ObtainWritePartialData()[basis] = 1.0;
+            manifold->ObtainNorVerExtr(x, ei, &Bi);
+            const realdp *biptr = Bi.ObtainReadData();
             for (integer k = 0; k < id1_size; ++k)
-            {
-                integer lin = id1[k];      // 0-based linear index in n-by-m matrix
-                integer row = lin % n;
-                integer col = lin / n;
-
-                if (col == i)
-                {
-                    bptr[cmidx(k, basis, id1_size)] =
-                    xptr[cmidx(row, i, n)];
-                }
-            }
-
-            basis++;
-        }
-
-        // Off-diagonal symmetric basis:
-        // S_ij = (e_i e_j^T + e_j e_i^T) / sqrt(2)
-        for (integer i = 0; i < m; ++i)
-        {
-            for (integer j = i + 1; j < m; ++j)
-            {
-                for (integer k = 0; k < id1_size; ++k)
-                {
-                    integer lin = id1[k];
-                    integer row = lin % n;
-                    integer col = lin / n;
-
-                    realdp value = 0.0;
-
-                    if (col == i)
-                    {
-                        value = xptr[cmidx(row, j, n)] * invsqrt2;
-                    }
-                    else if (col == j)
-                    {
-                        value = xptr[cmidx(row, i, n)] * invsqrt2;
-                    }
-
-                    bptr[cmidx(k, basis, id1_size)] = value;
-                }
-
-                basis++;
-            }
+                bptr[cmidx(k, basis, id1_size)] = biptr[id1[k]];
         }
 
         return Bbar;
