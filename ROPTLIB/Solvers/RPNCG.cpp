@@ -632,10 +632,27 @@ namespace ROPTLIB{
         const integer id2_size = static_cast<integer>(id2.size()); // std::vector size
 
         // With no active entries the constrained Newton correction has no
-        // variables.  Avoid constructing a 0-by-d BLAS operand.
+        // variables, but MATLAB still evaluates the two early stopping tests.
+        // Keep the test here so the empty active set does not bypass the
+        // model-decrease check, and avoid constructing a 0-by-d BLAS operand.
         if (id1_size == 0)
         {
-            *status = RPNCG_EARLY2;
+            const Vector z = ApplyBB(v, x, Prob, Blambda, tmp11);
+            const realdp tol1 = v.DotProduct(z) + tau * nv * nv;
+
+            Variable xPlusV(x);
+            xPlusV = x + v;
+            const realdp tol2 = egf.DotProduct(v)
+                + 0.5 * tol1
+                + Prob->g(xPlusV) - gx;
+
+            if (tol2 > 0)
+                *status = RPNCG_EARLY1;
+            else if (tol1 < gamma * nv * nv)
+                *status = RPNCG_EARLY2;
+            else
+                *status = RPNCG_MAXITER;
+
             return Vector(0);
         }
 
